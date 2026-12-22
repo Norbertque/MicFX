@@ -5,19 +5,31 @@ namespace MicFX.Audio;
 
 /// <summary>
 /// Spectral noise suppression: a streaming STFT (512-point, 50% overlap,
-/// sqrt-Hann analysis/synthesis) with a per-bin noise power estimate learned
-/// in pauses and Wiener gains driven by a decision-directed a-priori SNR
-/// (Ephraim-Malah): the speech estimate is smoothed over frames, so noise
-/// bins that momentarily poke above the estimate no longer open briefly and
-/// ring as "musical noise". Frames judged to be noise only are held at the
-/// floor gain, so pauses carry the same noise, just quieter by ReductionDb.
-/// Removes steady background noise (fans, hum, AC, hiss). Adds ~5 ms
-/// latency. Pure managed code.
+/// sqrt-Hann analysis/synthesis) with a noise estimate per bin and Wiener gains
+/// driven by a decision-directed a-priori SNR (Ephraim-Malah): the speech
+/// estimate is smoothed over frames, so noise bins that momentarily poke above
+/// the estimate do not open briefly and ring as "musical noise". Frames judged
+/// to be noise only are held at the floor gain, so pauses carry the same noise,
+/// just quieter by ReductionDb. Removes steady background noise (fans, hum, AC,
+/// hiss). Adds ~5 ms latency. Pure managed code.
 ///
-/// Measured on real speech with fan, hiss and hum noise at 10-20 dB SNR, against
-/// the instantaneous-SNR gains used up to 1.10.0: pauses are cut by exactly
-/// ReductionDb (was ~8 dB at any setting) and the residual's spectral kurtosis
-/// matches the input noise (log kurtosis ratio 0.0, was 1.4).
+/// A frame is a pause when every bin looks like the noise estimate, not when
+/// the frame is quiet: the mean of g - ln g - 1 over the voice range, with g the
+/// bin's power over the estimate, is 0.58 +- 0.1 for the noise itself and goes
+/// up when only a few bins stand out, as in /i/, /m/ or /s/. (Up to 1.13.0 the
+/// average level decided, which took such sounds for pauses.) In speech the
+/// noise estimate keeps following, weighted per bin by the probability that
+/// there is no speech in it (Gerkmann and Hendriks 2012).
+///
+/// Measured on read speech of 8 people at ReductionDb = 18, 1.13.0 in brackets:
+/// speech frames cut as pauses at 10 dB SNR 5% in white noise (88%), 5% in fan
+/// noise (18%); the voice loses 1.4 dB (5.3) at 2-4 kHz and 2.4 dB (12.0) at
+/// 4-8 kHz in white noise, 0.6 (0.7) and 0.5 dB (0.7) in fan noise. Pauses are
+/// cut by exactly ReductionDb and the residual's spectral kurtosis matches the
+/// input noise (log kurtosis ratio 0.0), as before; in washing machine noise,
+/// which is not steady, some knocks get through (17.5 dB on average). Noise that
+/// gets louder is cut again after 0.5 s at +6 dB, 1.2 s at +10 dB and 5.5 s at
+/// +20 dB or more (6 to 10 s).
 /// </summary>
 public class NoiseSuppressionSampleProvider : ISampleProvider
 {
@@ -31,31 +43,77 @@ public class NoiseSuppressionSampleProvider : ISampleProvider
     private readonly float[] window = new float[FftSize];
     private readonly float fftScale;     // measured once — makes us independent of the library's scaling convention
 
-    // per-channel state
     // Weight of the previous frame's speech estimate in the a-priori SNR.
     // 0.98 is the classic value; lower values let musical noise back in.
     private const float DecisionDirected = 0.98f;
 
-    // Noise learning: the first frames are averaged plainly; after that one
-    // frame may raise a bin's estimate by at most 18% (it contributes at most
-    // 4x the current estimate). A voice that dips below the frame detector's
-    // threshold (a held note, a soft syllable) would otherwise be learned as
-    // noise in a single frame and suppressed from then on, while a real rise
-    // in noise can still be followed at 10 dB per ~14 frames (75 ms).
-    private const int NoiseWarmupFrames = 16;
-    private const float NoiseUpdateCap = 4f;
+    // Pause detection. The first frames after switching on are taken as noise.
+    // One frame just over the threshold may be a coincidence (noise that is not
+    // quite steady); two in a row or a clear one are speech. After speech it
+    // takes 8 quiet frames (~40 ms) until there is a pause, so the dips between
+    // syllables are none.
+    private const int WarmupFrames = 16;
+    private const int FirstBin = 1, LastBin = 106;   // 94 Hz to 9.9 kHz
+    private const float SpeechThreshold = 1.0f;
+    private const float ClearSpeechThreshold = 1.6f;
+    private const int HangFrames = 8;
 
-    private readonly float[][] history;  // last FftSize input samples
-    private readonly float[][] ola;      // overlap-add accumulator
-    private readonly float[][] noisePower;   // per-bin noise power estimate
-    private readonly float[][] prevSpeech;   // previous frame's speech amplitude estimate
-    private readonly float[] noiseEnergy;
-    private readonly int[] speechHang;   // frames to wait after speech before learning noise again
-    private readonly int[] noiseFrames;  // noise frames learned so far (for the warm-up average)
+    // Noise estimate. In pauses it follows the spectrum with a time constant of
+    // 70 ms, one frame counting for at most 4x the estimate. In speech a bin
+    // follows only as far as it probably holds no speech, given its power, that
+    // speech would be 15 dB over the noise, and that 80% of the bins of such a
+    // frame hold speech. (The paper says 50%, having no pause detector; that
+    // learned soft parts of the voice as noise and cost them 1 to 3 dB more.)
+    private const float SpeechSnr = 31.6f;            // 15 dB
+    private const float NoiseShareInSpeech = 0.25f; // odds: no speech to speech
+    private const float NoiseUpdateCap = 4f;
+    private static readonly float NoiseSmoothing = MathF.Pow(0.8f, 1f / 3f); // 0.8 per 16 ms
+
+    // A bin that has been 3 dB over the estimate for 5 s without a dip holds a
+    // new noise (a fan that was switched on), not a voice.
+    private const int MinimumBlocks = 10;
+    private const int MinimumBlockFrames = 94;       // 0.5 s
+    private const float MinimumSmoothing = 0.8f;
+    private const float NewNoiseRatio = 2f;
+
+    /// <summary>What is known about one channel.</summary>
+    private sealed class ChannelState
+    {
+        public readonly float[] History = new float[FftSize];  // last FftSize input samples
+        public readonly float[] Overlap = new float[FftSize];  // overlap-add accumulator
+        public readonly float[] Noise = new float[Bins];       // noise power estimate
+        public readonly float[] PreviousSpeech = new float[Bins]; // previous frame's speech amplitude estimate
+        public readonly float[] Smoothed = new float[Bins];
+        public readonly float[] BlockMinimum = new float[Bins];
+        public readonly float[][] Minima = new float[MinimumBlocks][];
+        public int Frames;        // seen since the start, up to the end of the warm-up
+        public int SpeechFrames;  // in a row
+        public int Hang;
+        public int BlockFrames;
+        public int BlockIndex;
+
+        public ChannelState()
+        {
+            for (int i = 0; i < MinimumBlocks; i++) Minima[i] = new float[Bins];
+            Reset();
+        }
+
+        public void Reset()
+        {
+            Array.Clear(History);
+            Array.Clear(Overlap);
+            Array.Clear(Noise);
+            Array.Clear(PreviousSpeech);
+            Array.Fill(BlockMinimum, float.MaxValue);
+            foreach (var m in Minima) Array.Fill(m, float.MaxValue);
+            Frames = SpeechFrames = Hang = BlockFrames = BlockIndex = 0;
+        }
+    }
+
+    private readonly ChannelState[] states;
     private bool wasEnabled;
 
     private readonly Complex[] fft = new Complex[FftSize];
-    private readonly float[] mag = new float[Bins];
     private readonly float[] power = new float[Bins];
     private readonly float[] hopIn;      // interleaved staging buffer
     private readonly float[] outQueue;   // interleaved processed samples ready to hand out
@@ -77,14 +135,8 @@ public class NoiseSuppressionSampleProvider : ISampleProvider
         for (int i = 0; i < FftSize; i++)
             window[i] = MathF.Sqrt(0.5f - 0.5f * MathF.Cos(2f * MathF.PI * i / FftSize));
 
-        history = NewPerChannel(FftSize);
-        ola = NewPerChannel(FftSize);
-        noisePower = NewPerChannel(Bins);
-        prevSpeech = NewPerChannel(Bins);
-        noiseEnergy = new float[channels];
-        speechHang = new int[channels];
-        noiseFrames = new int[channels];
-        ResetState();
+        states = new ChannelState[channels];
+        for (int ch = 0; ch < channels; ch++) states[ch] = new ChannelState();
 
         hopIn = new float[Hop * channels];
         outQueue = new float[Hop * channels * 4];
@@ -95,25 +147,9 @@ public class NoiseSuppressionSampleProvider : ISampleProvider
     /// <summary>Forgets everything learned, so a re-enable starts clean instead of replaying stale audio.</summary>
     private void ResetState()
     {
-        for (int ch = 0; ch < channels; ch++)
-        {
-            Array.Clear(history[ch]);
-            Array.Clear(ola[ch]);
-            Array.Clear(noisePower[ch]); // zero = not learned yet: passes audio until it is
-            Array.Clear(prevSpeech[ch]);
-        }
-        Array.Fill(noiseEnergy, 1f); // starts high, snaps down to the real floor
-        Array.Clear(speechHang);
-        Array.Clear(noiseFrames);
+        foreach (var state in states) state.Reset();
         queueCount = 0;
         queueRead = 0;
-    }
-
-    private float[][] NewPerChannel(int size)
-    {
-        var arr = new float[channels][];
-        for (int ch = 0; ch < channels; ch++) arr[ch] = new float[size];
-        return arr;
     }
 
     /// <summary>
@@ -181,88 +217,7 @@ public class NoiseSuppressionSampleProvider : ISampleProvider
     private void ProcessHop()
     {
         float floorGain = MathF.Pow(10f, -ReductionDb / 20f);
-
-        for (int ch = 0; ch < channels; ch++)
-        {
-            var hist = history[ch];
-
-            // slide the analysis window forward by one hop
-            Array.Copy(hist, Hop, hist, 0, FftSize - Hop);
-            for (int i = 0; i < Hop; i++)
-                hist[FftSize - Hop + i] = hopIn[i * channels + ch];
-
-            for (int i = 0; i < FftSize; i++)
-            {
-                fft[i].X = hist[i] * window[i];
-                fft[i].Y = 0f;
-            }
-            FastFourierTransform.FFT(true, FftM, fft);
-
-            float energy = 0f;
-            for (int b = 0; b < Bins; b++)
-            {
-                power[b] = fft[b].X * fft[b].X + fft[b].Y * fft[b].Y;
-                mag[b] = MathF.Sqrt(power[b]);
-                if (b > 0) energy += mag[b];
-            }
-            energy /= Bins - 1;
-
-            // adaptive noise floor: snaps down instantly, creeps up slowly
-            // (creep is slow on purpose so sustained speech isn't learned as noise)
-            if (energy < noiseEnergy[ch]) noiseEnergy[ch] = energy;
-            else noiseEnergy[ch] = MathF.Min(noiseEnergy[ch] * 1.0015f + 1e-9f, 1f);
-
-            // hangover: after any speech-loud frame, wait ~40 ms before trusting
-            // quiet frames as noise, so syllable dips don't poison the estimate
-            if (energy >= 2.5f * noiseEnergy[ch]) speechHang[ch] = 8;
-            else if (speechHang[ch] > 0) speechHang[ch]--;
-            bool learnNoise = speechHang[ch] == 0 && energy < 2.5f * noiseEnergy[ch];
-
-            var lambda = noisePower[ch];
-            var prev = prevSpeech[ch];
-            bool warmup = false;
-            if (learnNoise)
-            {
-                noiseFrames[ch] = Math.Min(noiseFrames[ch] + 1, NoiseWarmupFrames + 1);
-                warmup = noiseFrames[ch] <= NoiseWarmupFrames;
-            }
-            for (int b = 0; b < Bins; b++)
-            {
-                if (learnNoise)
-                {
-                    lambda[b] = warmup
-                        ? lambda[b] + (power[b] - lambda[b]) / noiseFrames[ch]
-                        : 0.94f * lambda[b] + 0.06f * MathF.Min(power[b], NoiseUpdateCap * lambda[b]);
-                }
-
-                // a-posteriori SNR of this frame, and the a-priori SNR blended
-                // with the previous frame's speech estimate (decision-directed)
-                float noiseP = MathF.Max(lambda[b], 1e-20f);
-                float post = MathF.Min(power[b] / noiseP, 1e4f);
-                float prior = DecisionDirected * prev[b] * prev[b] / noiseP
-                            + (1f - DecisionDirected) * MathF.Max(post - 1f, 0f);
-                prior = MathF.Min(prior, 1e8f); // before the noise is learned; keeps the ratio finite
-                float g = MathF.Max(prior / (1f + prior), floorGain);
-                prev[b] = g * mag[b];
-
-                // Pauses: the floor for every bin, so nothing flickers in them.
-                if (learnNoise) g = floorGain;
-
-                fft[b].X *= g;
-                fft[b].Y *= g;
-                if (b > 0 && b < FftSize - b)
-                {
-                    fft[FftSize - b].X *= g;
-                    fft[FftSize - b].Y *= g;
-                }
-            }
-
-            FastFourierTransform.FFT(false, FftM, fft);
-
-            var acc = ola[ch];
-            for (int i = 0; i < FftSize; i++)
-                acc[i] += fft[i].X * fftScale * window[i];
-        }
+        for (int ch = 0; ch < channels; ch++) ProcessChannel(states[ch], ch, floorGain);
 
         // the first Hop samples of each accumulator are now complete — emit
         // them interleaved, then slide the accumulators forward
@@ -271,15 +226,148 @@ public class NoiseSuppressionSampleProvider : ISampleProvider
             for (int ch = 0; ch < channels; ch++)
             {
                 int w = (queueRead + queueCount) % outQueue.Length;
-                outQueue[w] = ola[ch][i];
+                outQueue[w] = states[ch].Overlap[i];
                 queueCount++;
             }
         }
-        for (int ch = 0; ch < channels; ch++)
+        foreach (var state in states)
         {
-            var acc = ola[ch];
-            Array.Copy(acc, Hop, acc, 0, FftSize - Hop);
-            Array.Clear(acc, FftSize - Hop, Hop);
+            Array.Copy(state.Overlap, Hop, state.Overlap, 0, FftSize - Hop);
+            Array.Clear(state.Overlap, FftSize - Hop, Hop);
+        }
+    }
+
+    private void ProcessChannel(ChannelState s, int ch, float floorGain)
+    {
+        // slide the analysis window forward by one hop
+        Array.Copy(s.History, Hop, s.History, 0, FftSize - Hop);
+        for (int i = 0; i < Hop; i++)
+            s.History[FftSize - Hop + i] = hopIn[i * channels + ch];
+
+        for (int i = 0; i < FftSize; i++)
+        {
+            fft[i].X = s.History[i] * window[i];
+            fft[i].Y = 0f;
+        }
+        FastFourierTransform.FFT(true, FftM, fft);
+
+        float total = 0f;
+        for (int b = 0; b < Bins; b++)
+        {
+            power[b] = fft[b].X * fft[b].X + fft[b].Y * fft[b].Y;
+            total += power[b];
+        }
+        if (!(total >= 1e-20f && total < 1e10f))
+        {
+            // Digital silence (a device starting up, a muted microphone) says
+            // nothing about the noise and leaves nothing to suppress. Neither
+            // does a frame with a NaN in it, which would stay in the estimate.
+            Array.Clear(s.PreviousSpeech);
+            return;
+        }
+
+        bool pause = UpdateNoise(s);
+        for (int b = 0; b < Bins; b++)
+        {
+            // a-posteriori SNR of this frame, and the a-priori SNR blended
+            // with the previous frame's speech estimate (decision-directed)
+            float noise = MathF.Max(s.Noise[b], 1e-20f);
+            float post = MathF.Min(power[b] / noise, 1e4f);
+            float prior = DecisionDirected * s.PreviousSpeech[b] * s.PreviousSpeech[b] / noise
+                        + (1f - DecisionDirected) * MathF.Max(post - 1f, 0f);
+            prior = MathF.Min(prior, 1e8f); // keeps the ratio finite
+            float g = MathF.Max(prior / (1f + prior), floorGain);
+            s.PreviousSpeech[b] = g * MathF.Sqrt(power[b]);
+
+            // Pauses: the floor for every bin, so nothing flickers in them.
+            if (pause) g = floorGain;
+
+            fft[b].X *= g;
+            fft[b].Y *= g;
+            if (b > 0 && b < FftSize - b)
+            {
+                fft[FftSize - b].X *= g;
+                fft[FftSize - b].Y *= g;
+            }
+        }
+
+        FastFourierTransform.FFT(false, FftM, fft);
+        for (int i = 0; i < FftSize; i++)
+            s.Overlap[i] += fft[i].X * fftScale * window[i];
+    }
+
+    /// <summary>Learns from the frame in <see cref="power"/>. True when it is a pause.</summary>
+    private bool UpdateNoise(ChannelState s)
+    {
+        var noise = s.Noise;
+        if (s.Frames < WarmupFrames)
+        {
+            s.Frames++;
+            for (int b = 0; b < Bins; b++)
+            {
+                noise[b] += (power[b] - noise[b]) / s.Frames;
+                s.Smoothed[b] = noise[b];
+            }
+            return true;
+        }
+
+        float ratios = 0f, distance = 0f;
+        for (int b = FirstBin; b <= LastBin; b++)
+        {
+            float g = MathF.Max(power[b] / MathF.Max(noise[b], 1e-20f), 1e-6f);
+            ratios += g;
+            distance += g - MathF.Log(g) - 1f;
+        }
+        const int count = LastBin - FirstBin + 1;
+        distance /= count;
+        if (distance < SpeechThreshold || ratios < count) // like the noise, or quieter
+        {
+            s.SpeechFrames = 0;
+            if (s.Hang > 0) s.Hang--;
+        }
+        else if (++s.SpeechFrames >= 2 || distance > ClearSpeechThreshold)
+        {
+            s.Hang = HangFrames;
+        }
+        bool pause = s.Hang == 0;
+
+        if (pause)
+        {
+            for (int b = 0; b < Bins; b++)
+                noise[b] = NoiseSmoothing * noise[b] + (1f - NoiseSmoothing) * MathF.Min(power[b], NoiseUpdateCap * noise[b]);
+        }
+        else
+        {
+            const float scale = NoiseShareInSpeech * (1f + SpeechSnr), slope = SpeechSnr / (1f + SpeechSnr);
+            for (int b = 0; b < Bins; b++)
+            {
+                float g = MathF.Min(power[b] / MathF.Max(noise[b], 1e-20f), 80f);
+                float noSpeech = 1f - 1f / (1f + scale * MathF.Exp(-g * slope));
+                noise[b] += (1f - NoiseSmoothing) * noSpeech * (power[b] - noise[b]);
+            }
+        }
+        FollowMinimum(s);
+        return pause;
+    }
+
+    private void FollowMinimum(ChannelState s)
+    {
+        for (int b = 0; b < Bins; b++)
+        {
+            s.Smoothed[b] = MinimumSmoothing * s.Smoothed[b] + (1f - MinimumSmoothing) * power[b];
+            s.BlockMinimum[b] = MathF.Min(s.BlockMinimum[b], s.Smoothed[b]);
+        }
+        if (++s.BlockFrames < MinimumBlockFrames) return;
+
+        s.BlockFrames = 0;
+        Array.Copy(s.BlockMinimum, s.Minima[s.BlockIndex], Bins);
+        s.BlockIndex = (s.BlockIndex + 1) % MinimumBlocks;
+        Array.Fill(s.BlockMinimum, float.MaxValue);
+        for (int b = 0; b < Bins; b++)
+        {
+            float lowest = float.MaxValue;
+            foreach (var m in s.Minima) lowest = MathF.Min(lowest, m[b]);
+            if (lowest < float.MaxValue && lowest > NewNoiseRatio * s.Noise[b]) s.Noise[b] = lowest;
         }
     }
 }
