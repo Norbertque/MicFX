@@ -10,18 +10,18 @@ public readonly record struct LevelReport(float InputDb, float OutputDb, bool In
 /// <summary>
 /// Owns the whole real-time graph:
 ///
-///   mic capture → drift guard → resample → noise suppression → gain → meter
-///     → gate → AI voice → EQ → spectrum tap → compressor → (mono→stereo) → tee ─┐
-///                                                                               ├→ master → limiter → meter → output
-///   soundboard clips → sub-mixer → soundboard volume → tee ─────────────────────┘
+///   mic capture → resample to the output's clock → mono, low cut → noise suppression
+///     → gain → meter → gate → AI voice → EQ → spectrum tap → leveler → stereo → tee ─┐
+///                                                                                    ├→ master → limiter → meter → output
+///   soundboard clips → sub-mixer → soundboard volume → tee ──────────────────────────┘
 ///
 /// The two tees feed the monitor output through independent volume controls,
 /// so the user can hear the soundboard loudly while keeping their own voice
 /// quiet (or off) in their headphones.
 ///
-/// Everything runs at 48 kHz stereo IEEE float. Parameter setters are safe to
-/// call from the UI thread while the graph is running, and are remembered so a
-/// later Start() picks them up.
+/// Everything runs at 48 kHz IEEE float, the voice in mono and the rest in
+/// stereo. Parameter setters are safe to call from the UI thread while the graph
+/// is running, and are remembered so a later Start() picks them up.
 /// </summary>
 public class AudioEngine : IDisposable
 {
@@ -37,6 +37,7 @@ public class AudioEngine : IDisposable
     private AudioFileReader? previewReader;
 
     private BufferedWaveProvider? micBuffer;
+    private BufferedResamplingSampleProvider? micReader;
     private BufferedWaveProvider? monitorVoiceBuffer;
     private BufferedWaveProvider? monitorSoundBuffer;
     private MixingSampleProvider? soundMixer;
@@ -98,6 +99,13 @@ public class AudioEngine : IDisposable
     /// <summary>Set after Start(): e.g. "exclusive mic access" or a fallback warning.</summary>
     public string? CaptureNote { get; private set; }
 
+    /// <summary>
+    /// Set after Start() when the mic itself is what makes the voice dull. A
+    /// Bluetooth headset sends 8 or 16 kHz sound while its microphone is in use,
+    /// so everything above 4 or 8 kHz is missing, and no setting brings it back.
+    /// </summary>
+    public string? MicQualityNote { get; private set; }
+
     private int CaptureLatencyMs => latencyMode is "Low" or "Lowest" ? 10 : 20;
     private int OutputLatencyMs => latencyMode switch { "Lowest" => 20, "Low" => 25, _ => 50 };
 
@@ -107,19 +115,27 @@ public class AudioEngine : IDisposable
     /// </summary>
     private int BufferTargetMs => latencyMode is "Low" or "Lowest" ? 10 : 15;
 
+    /// <summary>Windows moves shared-mode audio in packets of this length.</summary>
+    private const int PacketMs = 10;
+
     /// <summary>Estimated mouth-to-output latency in ms, for display.</summary>
     public int EstimatedLatencyMs
     {
         get
         {
-            int total = CaptureLatencyMs + OutputLatencyMs + 1; // + safety limiter lookahead
-            if (denoiseEnabled)
-                total += denoiseMode == "Ai" && AiDenoiseAvailable
-                    ? DeepFilterNet.DelaySamples * 1000 / SampleRate  // 30 ms
-                    : 5;                                              // spectral hop
+            // One packet from the device, what waits in the buffer (its target
+            // plus about one read), the output, and the safety limiter's lookahead.
+            double total = PacketMs + (micReader?.TargetMs ?? BufferTargetMs) + PacketMs + OutputLatencyMs + 1;
+            if (denoiseEnabled) total += UsableAiEngine(denoiseMode) switch
+            {
+                AiDenoiseEngine.DeepFilterNet => 30,
+                AiDenoiseEngine.RnNoise => 20,
+                _ => 5, // spectral hop
+            };
+            if (compEnabled) total += CompressorSampleProvider.LookaheadMs;
             var stream = aiVoiceStream;
             if (aiVoiceEnabled && stream != null) total += stream.Timing.Delay * 1000 / SampleRate;
-            return total;
+            return (int)Math.Round(total);
         }
     }
 
@@ -155,10 +171,14 @@ public class AudioEngine : IDisposable
 
     public bool MonitorPlaying => monitorOutput?.PlaybackState == PlaybackState.Playing;
 
+    public AudioEngine() => _ = aiDenoiseReady; // starts it
+
     public void Start(MMDevice input, MMDevice render)
     {
         Stop();
         CaptureNote = null;
+        if (denoiseEnabled && IsAiDenoise(denoiseMode))
+            Task.WaitAny(new[] { aiDenoiseReady }, TimeSpan.FromSeconds(3));
 
         capture = StartCapture(input);
         var format = NormalizeFormat(capture.WaveFormat);
@@ -172,6 +192,9 @@ public class AudioEngine : IDisposable
             DiscardOnBufferOverflow = true
         };
         lastInputSoundUtc = DateTime.UtcNow;
+        MicQualityNote = format.SampleRate < 44100
+            ? $"this mic only sends {format.SampleRate / 1000} kHz sound, as Bluetooth headsets do, so the voice stays dull"
+            : null;
         capture.DataAvailable += (_, e) =>
         {
             AudioThreadPriority.Promote(); // raised on the capture thread
@@ -181,16 +204,13 @@ public class AudioEngine : IDisposable
         };
 
         // Keep mouth-to-output latency bounded despite mic/output clock drift.
-        ISampleProvider mic = new BufferedResamplingSampleProvider(micBuffer, SampleRate, BufferTargetMs);
-        mic = new VoiceInputSampleProvider(mic);
+        micReader = new BufferedResamplingSampleProvider(micBuffer, SampleRate, BufferTargetMs);
+        ISampleProvider mic = new VoiceInputSampleProvider(micReader); // mono from here on
         aiDenoise = new AiDenoiseSampleProvider(mic);
         denoise = new NoiseSuppressionSampleProvider(aiDenoise) { ReductionDb = denoiseStrengthDb };
         ApplyDenoise();
         mic = denoise;
 
-        // A mono mic stays mono through gain, gate, EQ and leveler: the same
-        // processing on two identical channels would only double the work.
-        // It becomes stereo just before the monitor tap and the mixer.
         micVolume = new VolumeSampleProvider(mic) { Volume = micGain };
         var inputMeter = new MeteringSampleProvider(micVolume, SampleRate / 20);
         inputMeter.StreamVolume += (_, e) =>
@@ -218,10 +238,7 @@ public class AudioEngine : IDisposable
         // own level in the user's headphones.
         monitorVoiceBuffer = NewMonitorBuffer();
         monitorSoundBuffer = NewMonitorBuffer();
-        ISampleProvider voice = compressor.WaveFormat.Channels == 1
-            ? new MonoToStereoSampleProvider(compressor)
-            : compressor;
-        voiceTee = new TeeSampleProvider(voice) { Sink = monitorVoiceBuffer, Enabled = false };
+        voiceTee = new TeeSampleProvider(new MonoToStereoSampleProvider(compressor)) { Sink = monitorVoiceBuffer, Enabled = false };
         soundTee = new TeeSampleProvider(soundboardVolume) { Sink = monitorSoundBuffer, Enabled = false };
 
         var mainMixer = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, Channels))
@@ -404,6 +421,7 @@ public class AudioEngine : IDisposable
         oldOutput?.Dispose();
         if (soundMixer != null) soundMixer.MixerInputEnded -= OnClipEnded;
         micBuffer = null;
+        micReader = null;
         monitorVoiceBuffer = null;
         monitorSoundBuffer = null;
         soundMixer = null;
@@ -469,11 +487,47 @@ public class AudioEngine : IDisposable
         }
     }
 
-    /// <summary>True when the AI noise suppression can be used on this machine.</summary>
-    public static bool AiDenoiseAvailable => AiDenoiseSampleProvider.IsAvailable(AiDenoiseEngine.DeepFilterNet);
+    /// <summary>
+    /// Compiling the models' code and loading their weights takes a moment, which
+    /// the audio thread does not have. Started when the engine is created, long
+    /// before most users press Start; Start() waits for it if it has to.
+    /// </summary>
+    private static readonly Task aiDenoiseReady = Task.Run(AiDenoiseSampleProvider.WarmUp);
 
-    /// <summary>Why AI suppression is unavailable, when it is.</summary>
-    public static string? AiDenoiseUnavailableReason => AiDenoiseSampleProvider.UnavailableReason(AiDenoiseEngine.DeepFilterNet);
+    /// <summary>Whether a noise suppression mode is one of the AI engines ("Ai", "RnNoise") or not ("Spectral").</summary>
+    public static bool IsAiDenoise(string mode) => mode is "Ai" or "RnNoise";
+
+    /// <summary>
+    /// The AI engine used for a mode: the chosen one, or the other one when it
+    /// cannot be loaded. Null means spectral.
+    /// </summary>
+    private static AiDenoiseEngine? UsableAiEngine(string mode)
+    {
+        if (!IsAiDenoise(mode)) return null;
+        var (wanted, other) = mode == "RnNoise"
+            ? (AiDenoiseEngine.RnNoise, AiDenoiseEngine.DeepFilterNet)
+            : (AiDenoiseEngine.DeepFilterNet, AiDenoiseEngine.RnNoise);
+        return AiDenoiseSampleProvider.IsAvailable(wanted) ? wanted
+            : AiDenoiseSampleProvider.IsAvailable(other) ? other
+            : null;
+    }
+
+    /// <summary>What to tell the user when a mode's engine cannot be used on this machine; null when it can.</summary>
+    public static string? DenoiseProblem(string mode)
+    {
+        if (!IsAiDenoise(mode)) return null;
+        var wanted = mode == "RnNoise" ? AiDenoiseEngine.RnNoise : AiDenoiseEngine.DeepFilterNet;
+        var used = UsableAiEngine(mode);
+        if (used == wanted) return null;
+        string instead = used switch
+        {
+            AiDenoiseEngine.DeepFilterNet => "AI (best)",
+            AiDenoiseEngine.RnNoise => "AI light",
+            _ => "spectral",
+        };
+        return $"This noise suppression is unavailable, using {instead} instead " +
+               $"({AiDenoiseSampleProvider.UnavailableReason(wanted) ?? "unknown reason"}).";
+    }
 
     public void SetDenoise(bool enabled, float strengthDb, string mode, float aiMaxReductionDb, bool voiceGate)
     {
@@ -487,16 +541,17 @@ public class AudioEngine : IDisposable
 
     private void ApplyDenoise()
     {
-        bool useAi = denoiseEnabled && denoiseMode == "Ai" && AiDenoiseAvailable;
+        var ai = denoiseEnabled ? UsableAiEngine(denoiseMode) : null;
         if (aiDenoise != null)
         {
-            aiDenoise.Enabled = useAi;
             aiDenoise.MaxReductionDb = aiMaxReductionDb;
             aiDenoise.VoiceGateEnabled = voiceGateEnabled;
+            if (ai is { } engine) aiDenoise.Engine = engine;
+            aiDenoise.Enabled = ai != null;
         }
         if (denoise != null)
         {
-            denoise.Enabled = denoiseEnabled && !useAi;
+            denoise.Enabled = denoiseEnabled && ai == null;
             denoise.ReductionDb = denoiseStrengthDb;
         }
     }

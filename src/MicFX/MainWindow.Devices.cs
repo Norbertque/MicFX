@@ -234,6 +234,7 @@ public partial class MainWindow
     {
         string status = $"Running — {runningDevices}  (~{engine.EstimatedLatencyMs} ms)";
         if (engine.CaptureNote != null) status += $"  ({engine.CaptureNote})";
+        if (engine.MicQualityNote != null) status += $"  ({engine.MicQualityNote})";
         return status;
     }
 

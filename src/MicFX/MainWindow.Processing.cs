@@ -217,9 +217,9 @@ public partial class MainWindow
     private string CurrentDenoiseMode() =>
         (comboDenoiseMode.SelectedItem as ComboBoxItem)?.Tag as string ?? "Ai";
 
-    // The strength slider is shared by both engines but means something
-    // different in each (AI: 6-60 dB cap, 60 = none; spectral: 6-30 dB), so
-    // each keeps its own stored value and the slider is reloaded on switch.
+    // The strength slider is shared by all engines but means something
+    // different for AI (6-60 dB cap, 60 = none) and spectral (6-30 dB), so
+    // both keep their own stored value and the slider is reloaded on switch.
     // sliderDenoiseMode records which engine the slider currently holds.
     private string sliderDenoiseMode = "Ai";
     private bool denoiseUiUpdating;
@@ -237,15 +237,14 @@ public partial class MainWindow
         RefreshDenoiseLabels();
         PushDenoiseToEngine();
 
-        if (chkDenoise.IsChecked == true && mode == "Ai" && !AudioEngine.AiDenoiseAvailable)
-            txtStatus.Text = "AI suppression unavailable, using spectral instead " +
-                             $"({AudioEngine.AiDenoiseUnavailableReason ?? "unknown reason"}).";
+        if (chkDenoise.IsChecked == true && AudioEngine.DenoiseProblem(mode) is { } problem)
+            txtStatus.Text = problem;
     }
 
     /// <summary>Saves the slider into the setting of the engine it is showing.</summary>
     private (float SpectralDb, float AiDb) StoreDenoiseSlider()
     {
-        if (sliderDenoiseMode == "Ai") settings.AiMaxReductionDb = (float)sliderDenoise.Value;
+        if (AudioEngine.IsAiDenoise(sliderDenoiseMode)) settings.AiMaxReductionDb = (float)sliderDenoise.Value;
         else settings.DenoiseStrengthDb = (float)sliderDenoise.Value;
         return (settings.DenoiseStrengthDb, settings.AiMaxReductionDb);
     }
@@ -253,7 +252,7 @@ public partial class MainWindow
     private void LoadDenoiseSlider(string mode)
     {
         denoiseUiUpdating = true;   // range changes coerce Value; don't store those
-        bool ai = mode == "Ai";
+        bool ai = AudioEngine.IsAiDenoise(mode);
         sliderDenoise.Maximum = ai ? AiDenoiseSampleProvider.MaxReductionUnlimited : 30;
         sliderDenoise.Minimum = 6;
         sliderDenoise.Value = ai ? settings.AiMaxReductionDb : settings.DenoiseStrengthDb;
@@ -263,7 +262,7 @@ public partial class MainWindow
 
     private void RefreshDenoiseLabels()
     {
-        bool ai = sliderDenoiseMode == "Ai";
+        bool ai = AudioEngine.IsAiDenoise(sliderDenoiseMode);
         chkVoiceGate.Visibility = ai ? Visibility.Visible : Visibility.Collapsed; // needs the AI's speech detection
         lblDenoise.Text = ai && sliderDenoise.Value >= AiDenoiseSampleProvider.MaxReductionUnlimited - 0.5
             ? "Max"
@@ -283,15 +282,19 @@ public partial class MainWindow
         RefreshDenoiseLabels();
     }
 
-    private void PushDenoiseToEngine() =>
+    private void PushDenoiseToEngine()
+    {
         engine.SetDenoise(settings.DenoiseEnabled, settings.DenoiseStrengthDb, settings.DenoiseMode,
             settings.AiMaxReductionDb, settings.VoiceGateEnabled);
+        RefreshRunningStatus(); // the engines differ in delay
+    }
 
     private void Comp_Changed(object sender, RoutedEventArgs e)
     {
         if (lblComp != null) lblComp.Text = $"{sliderComp.Value:0}";
         if (initializing) return;
         engine.SetCompressor(chkComp.IsChecked == true, (float)sliderComp.Value);
+        RefreshRunningStatus();
     }
 
     // ---------- equalizer ----------

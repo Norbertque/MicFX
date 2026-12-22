@@ -344,12 +344,16 @@
                                        Foreground="{StaticResource SubtleTextBrush}"/>
                             <CheckBox x:Name="chkDenoise" Content="Noise suppression"
                                       Checked="Denoise_Changed" Unchecked="Denoise_Changed"
-                                      ToolTip="Removes background noise from the mic before the soundboard is mixed in"/>
+                                      ToolTip="Removes background noise from the mic before the soundboard is mixed in. In Discord, switch off its own noise suppression, echo cancellation and automatic gain control: on top of MicFX they make a voice sound processed."/>
                         </DockPanel>
                         <ComboBox x:Name="comboDenoiseMode" Margin="0,4,0,4"
                                   SelectionChanged="Denoise_Changed">
-                            <ComboBoxItem Content="AI (RNNoise) — voices only" Tag="Ai" IsSelected="True"/>
-                            <ComboBoxItem Content="Spectral — steady noise" Tag="Spectral"/>
+                            <ComboBoxItem Content="AI (best)" Tag="Ai" IsSelected="True"
+                                          ToolTip="DeepFilterNet3: removes everything that is not a voice and keeps the voice the most natural"/>
+                            <ComboBoxItem Content="AI light (RNNoise)" Tag="RnNoise"
+                                          ToolTip="Less CPU and 10 ms less delay than AI (best); changes the voice more in noise"/>
+                            <ComboBoxItem Content="Spectral (steady noise)" Tag="Spectral"
+                                          ToolTip="For fans and hum; keyboard clicks stay. The least CPU and delay"/>
                         </ComboBox>
                         <!-- Strength for both engines. Its range and value are swapped
                              on mode change: AI 6-60 dB (60 = no limit), spectral 6-30 dB. -->
@@ -364,7 +368,7 @@
                                        Foreground="{StaticResource SubtleTextBrush}"/>
                             <CheckBox x:Name="chkGate" Content="Noise gate"
                                       Checked="Gate_Changed" Unchecked="Gate_Changed"
-                                      ToolTip="Mutes the mic entirely when you're not speaking"/>
+                                      ToolTip="Turns the mic down by 30 dB while you're quieter than this level"/>
                         </DockPanel>
                         <Slider x:Name="sliderGate" Minimum="-80" Maximum="-20" Value="-45"
                                 ValueChanged="Gate_Changed" Margin="0,2,0,8"/>
