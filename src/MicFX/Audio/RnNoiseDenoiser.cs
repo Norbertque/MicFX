@@ -26,39 +26,29 @@ public sealed class RnNoiseDenoiser : IFrameDenoiser
         public static extern float rnnoise_process_frame(IntPtr state, float[] output, float[] input);
     }
 
-    private static bool? available;
-
-    /// <summary>Why the library could not be used, when IsAvailable is false.</summary>
-    public static string? UnavailableReason { get; private set; }
+    // Asked for by the UI and by the thread that warms the models up.
+    private static readonly Lazy<string?> loadError = new(() =>
+    {
+        NativeLibraryLoader.EnsureRegistered();
+        try
+        {
+            var probe = Native.rnnoise_create(IntPtr.Zero);
+            if (probe == IntPtr.Zero) return "rnnoise_create returned null";
+            bool works = Native.rnnoise_init(probe, IntPtr.Zero) == 0;
+            Native.rnnoise_destroy(probe);
+            return works ? null : "rnnoise_init failed";
+        }
+        catch (Exception ex)
+        {
+            return NativeLibraryLoader.LoadError ?? ex.Message;
+        }
+    });
 
     /// <summary>True when the native rnnoise library loads and works.</summary>
-    public static bool IsAvailable
-    {
-        get
-        {
-            if (available == null)
-            {
-                NativeLibraryLoader.EnsureRegistered();
-                try
-                {
-                    var probe = Native.rnnoise_create(IntPtr.Zero);
-                    if (probe == IntPtr.Zero) UnavailableReason = "rnnoise_create returned null";
-                    else
-                    {
-                        if (Native.rnnoise_init(probe, IntPtr.Zero) != 0) UnavailableReason = "rnnoise_init failed";
-                        Native.rnnoise_destroy(probe);
-                    }
-                    available = UnavailableReason == null;
-                }
-                catch (Exception ex)
-                {
-                    available = false;
-                    UnavailableReason = NativeLibraryLoader.LoadError ?? ex.Message;
-                }
-            }
-            return available.Value;
-        }
-    }
+    public static bool IsAvailable => loadError.Value == null;
+
+    /// <summary>Why the library could not be used, when IsAvailable is false.</summary>
+    public static string? UnavailableReason => loadError.Value;
 
     // Only ever contended when the engine is torn down while a frame is being processed.
     private readonly object stateLock = new();
