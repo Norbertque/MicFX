@@ -87,9 +87,9 @@ public partial class MainWindow
         if (updating) return;
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("MicFX-Updater");
-            string json = await FetchLatestReleaseJsonAsync(http);
+            // Not on the UI thread: the first request of a process looks up the
+            // proxy settings before it becomes asynchronous, which can take seconds.
+            string json = await Task.Run(FetchLatestReleaseJsonAsync);
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             string? tag = root.GetProperty("tag_name").GetString();
@@ -146,8 +146,10 @@ public partial class MainWindow
         }
     }
 
-    private static async Task<string> FetchLatestReleaseJsonAsync(HttpClient http)
+    private static async Task<string> FetchLatestReleaseJsonAsync()
     {
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("MicFX-Updater");
         try
         {
             return await http.GetStringAsync($"https://api.github.com/repositories/{RepoId}/releases/latest");

@@ -534,6 +534,7 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>Selects the virtual cable as output if none is chosen yet, or tells the user that there is none.</summary>
     private void CheckCableSetup()
     {
         var cable = comboOutput.Items.Cast<AudioDeviceInfo>()
@@ -541,11 +542,7 @@ public partial class MainWindow
 
         if (cable != null)
         {
-            if (comboOutput.SelectedItem == null)
-            {
-                SelectById(comboOutput, cable.Id);
-                TryAutoStart();
-            }
+            if (comboOutput.SelectedItem == null) SelectById(comboOutput, cable.Id);
             return;
         }
 

@@ -78,8 +78,6 @@ public partial class MainWindow : Window
         // the menu closes in case it never got its LostKeyboardFocus.
         menuPopup.Closed += (_, _) => RefreshHotkeys();
         StartDrawing();
-        TryAutoStart();
-        Dispatcher.BeginInvoke(ResumeAiVoice, DispatcherPriority.Background);
         CheckCableSetup();
         if (settings.LoadProblem != null)
             ShowNotice(settings.LoadProblem, "Open folder", () => OpenUrl(AppSettings.SettingsDir),
@@ -87,8 +85,17 @@ public partial class MainWindow : Window
         SaveOnChanges();
         PrepareClips();
         _ = CheckForUpdatesAsync();
-        if (Environment.GetCommandLineArgs().Contains("--updated"))
-            txtStatus.Text = $"Updated to v{version.Major}.{version.Minor}.{version.Build} ✓";
+
+        // Opening the audio devices can take a moment, so let the window appear
+        // first: this priority comes after its layout and first frame. With
+        // --minimized there is no window to wait for and it runs right away.
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!engine.IsRunning) TryAutoStart();
+            ResumeAiVoice();
+            if (Environment.GetCommandLineArgs().Contains("--updated"))
+                txtStatus.Text = $"Updated to v{version.Major}.{version.Minor}.{version.Build} ✓";
+        }, DispatcherPriority.Background);
 
         mainArea.SizeChanged += (_, _) => FitEqHeight();
         // Run after the first full layout pass, so the left column has been
