@@ -156,8 +156,13 @@ from NVIDIA only after you accept NVIDIA's license in the prompt; answering
 pinned SHA-256 before it is used, and interrupted downloads continue where
 they stopped.
 
-While a model loads the voice is silent, so your real voice does not slip
-through. The status under the pitch slider shows how long the model takes per
+While AI voice is ticked, your real voice does not go out. You are muted while
+files download and the model loads, and also when it cannot run (the model
+file is gone, a download failed, the model stopped twice in a row): the VOICE
+card and the status line then say why, with a tray notification if the window
+is hidden, until it runs or you untick AI voice.
+
+The status under the pitch slider shows how long the model takes per
 block and how much time was left before the block had to play (for example
 "GPU: 20 ms per block, 30 ms to spare"). A minute after the AI voice is
 switched off, the model is unloaded to free GPU memory.
@@ -278,6 +283,7 @@ The helper models are made by `tools/export_contentvec.py` and
 | Callers hear an echo of themselves | Disable "Listen in headphones", or make sure the monitor device is headphones rather than speakers. |
 | AI voice: "Can't keep up" | The model did not finish a block in time. Choose a longer delay in Settings, close other GPU work, or check the log (Settings > Open the AI voice log) for the time per block. |
 | AI voice: "NVIDIA GPU not used" or "could not start" | The message says why: no NVIDIA driver, a driver older than 580 (update it), or a missing library. The voice then runs on the CPU. |
+| AI voice: "You are muted" | AI voice is on but cannot run; the message says why. Fix that and untick and tick AI voice, or leave it unticked to use your own voice. |
 | AI voice: "Visual C++ Redistributable is not installed" | Install it from <https://aka.ms/vs/17/release/vc_redist.x64.exe> and switch the AI voice on again. |
 | AI voice sounds robotic or off-key | Adjust Pitch until your voice sits in the model's range; a model trained on little or noisy audio sounds rough whatever the settings. |
 | Soundboard sounds broken or muffled to others | Discord's Krisp/noise suppression filters out non-voice audio, which includes soundboard clips. Disable noise suppression in Discord and enable MicFX's instead (CLEAN-UP > Noise suppression) — MicFX suppresses noise before the soundboard is mixed in. |
@@ -317,6 +323,7 @@ src/MicFX/
     RationalResampler.cs         zero-phase resampler (48 <-> 16/32/40 kHz)
     FeatureIndex.cs              RVC .index files (faiss IVFFlat) and the index blend
   AiVoice/
+    AiVoiceController.cs         what loads when, and what is heard meanwhile
     AiVoiceHost.cs               downloads, model loading, GPU/CPU fallback, log
     AiVoiceFiles.cs              pinned downloads (URLs, sizes, SHA-256)
     PinnedDownloader.cs          resumable, checked downloads and extraction
