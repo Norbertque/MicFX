@@ -72,7 +72,11 @@ public class LevelerTests
         Assert.InRange(20 * Math.Log10(first / settled), -1.0, 1.0);
     }
 
-    /// <summary>Between words the gain only goes down, never up.</summary>
+    /// <summary>
+    /// Quiet noise between words is lifted by no more than in 1.13.0, 4.9 dB at 100,
+    /// where the voice may get 13.75. Holding the last gain would keep it lower,
+    /// but then a knock turns down all that is said after it.
+    /// </summary>
     [Theory]
     [InlineData(50f)]
     [InlineData(100f)]
@@ -86,12 +90,11 @@ public class LevelerTests
 
         double Gain(int from, int length) =>
             TestSignals.RmsDb(y.AsSpan(from + delay, length)) - TestSignals.RmsDb(x.AsSpan(from, length));
-        double voice = Gain(Rate / 2, Rate / 4);
         const int step = Rate / 20;
         for (int at = Rate + step / 2; at + step < 2 * Rate; at += step)
         {
             double pause = Gain(at, step);
-            Assert.True(pause < voice + 1.0, $"{(at - Rate) * 1000 / Rate} ms into the pause: {pause:F1} dB, voice {voice:F1} dB");
+            Assert.True(pause < 4.9, $"{(at - Rate) * 1000 / Rate} ms into the pause: {pause:F1} dB");
         }
     }
 
@@ -203,6 +206,27 @@ public class LevelerTests
         x[Rate / 4] = float.NaN;
         var y = Level(x, 50, out _);
         Assert.DoesNotContain(y[(Rate / 2)..], v => !float.IsFinite(v));
+    }
+
+    /// <summary>
+    /// A loud sound turns the gain down for itself, not for what is said half a
+    /// second later, however quiet that is.
+    /// </summary>
+    [Theory]
+    [InlineData(50f, -20.0)]
+    [InlineData(100f, -20.0)]
+    [InlineData(100f, -43.0)]
+    public void Knock_DoesNotTurnDownTheSpeechAfterIt(float amount, double speechPeakDb)
+    {
+        var speech = SyntheticVoice.AtPeak(SyntheticVoice.Vowel(SyntheticVoice.A, 120, 1), speechPeakDb);
+        var x = new float[2 * Rate];
+        speech.CopyTo(x, Rate);
+        var expected = Level(x, amount, out _);
+        for (int i = 0; i < 960; i++) x[Rate / 2 + i] = 0.9f * MathF.Sin(2 * MathF.PI * 300 * i / Rate) * MathF.Sin(MathF.PI * i / 960);
+        var y = Level(x, amount, out int delay);
+
+        double change = TestSignals.RmsDb(y.AsSpan(Rate + delay, Rate / 2)) - TestSignals.RmsDb(expected.AsSpan(Rate + delay, Rate / 2));
+        Assert.True(change > -1.5, $"{change:F1} dB");
     }
 
     /// <summary>One gain for both channels, so the stereo image stays.</summary>

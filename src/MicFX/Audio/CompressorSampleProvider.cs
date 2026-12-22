@@ -14,10 +14,10 @@ namespace MicFX.Audio;
 /// no clipping here any more; the limiter after the mixer catches what is left.
 ///
 /// Make-up gain is for the voice, not for the silence between words: in a pause
-/// (below about -50 dBFS) the reduction stays where the last word left it and
-/// the make-up fades out. Otherwise, at 100, it lifts pauses by up to 13.75 dB,
-/// which undoes most of the noise suppression before it and makes the leftover
-/// noise pump up between words.
+/// (below about -50 dBFS) it fades out. Otherwise, at 100, it lifts pauses by up
+/// to 13.75 dB, which undoes most of the noise suppression before it and makes
+/// the leftover noise pump up between words. The reduction is released in pauses
+/// too, so that a cough or a knock does not turn down what is said after it.
 ///
 /// The gain is computed every 16 samples (0.33 ms) and interpolated, which
 /// costs 0.04% of a core (was 0.09%).
@@ -40,14 +40,13 @@ public class CompressorSampleProvider : ISampleProvider
     // as loud as before: the mean moved by less than 0.2 dB at any amount.
     private const float PeakToEnvelopeDb = 9.3f;
 
-    // Peak levels between which the make-up gain fades out, and below which the
-    // reduction is held. The peaks of steady noise are 10 dB above its RMS, so
-    // this is the same fade as before for noise (-52 to -65 dBFS RMS): at amount
-    // 100, noise at -62 dBFS RMS is lifted by 4.2 dB (was 4.9), not by 13.75.
+    // Peak levels between which the make-up gain fades out. The peaks of steady
+    // noise are 10 dB above its RMS, so this is the same fade as before for noise
+    // (-52 to -65 dBFS RMS): at amount 100, noise at -62 dBFS RMS is lifted by
+    // 4.2 dB (was 4.9), not by 13.75.
     private const float MakeupFullDb = -42f;
     private const float MakeupNoneDb = -55f;
     private const float MakeupFadeMs = 120f;
-    private const float PauseDb = -42f;
 
     private const int ControlFrames = 16;
 
@@ -206,8 +205,7 @@ public class CompressorSampleProvider : ISampleProvider
         float over = peakDb - PeakToEnvelopeDb - thresholdDb;
         float knee = Math.Clamp(over + KneeDb / 2f, 0f, KneeDb);
         float reduction = slope * (knee * knee / (2f * KneeDb) + MathF.Max(over - KneeDb / 2f, 0f));
-        if (reduction > reductionDb) reductionDb += (reduction - reductionDb) * attack;
-        else if (peakDb > PauseDb) reductionDb += (reduction - reductionDb) * release;
+        reductionDb += (reduction - reductionDb) * (reduction > reductionDb ? attack : release);
 
         float makeup = fullMakeupDb * Math.Clamp((peakDb - MakeupNoneDb) / (MakeupFullDb - MakeupNoneDb), 0f, 1f);
         makeupDb += (makeup - makeupDb) * (makeup > makeupDb ? attack : fade);
