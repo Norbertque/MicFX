@@ -125,7 +125,8 @@ public sealed class BufferedResamplingSampleProvider : ISampleProvider
 
         // The converter from the capture format grows its byte buffer on the
         // first large read; have that done here rather than on the audio thread.
-        if (buffer.BufferedBytes == 0 && buffer.ReadFully) reader.Read(input, 0, input.Length);
+        // What this takes from the buffer is older than the start anyway.
+        reader.Read(input, 0, input.Length);
     }
 
     private int InputFrames(float ms) => (int)(ms * inputRate / 1000);
