@@ -9,8 +9,9 @@ namespace MicFX.Audio;
 /// Off, it is a plain pass-through: no work, no delay, bit-exact. Switching on
 /// or off is a 30 ms equal-power crossfade between the dry and converted
 /// voice. While no stream is attached (the model is still loading) the voice
-/// is silent rather than dry, so the real voice never leaks. Attaching a
-/// different stream fades the old one out over 5 ms first.
+/// is silent rather than dry, so the real voice never leaks; for the same
+/// reason an engine that starts with it on begins fully converted, without the
+/// crossfade. Attaching a different stream fades the old one out over 5 ms first.
 /// </summary>
 public sealed class AiVoiceSampleProvider : ISampleProvider
 {
@@ -25,6 +26,7 @@ public sealed class AiVoiceSampleProvider : ISampleProvider
     private volatile bool enabled;
     private volatile VoiceStream? requested;
     private VoiceStream? active;
+    private bool started; // some audio has been read
     private bool running;
     private int mix;      // 0 = dry .. MixRamp = converted
     private int swapLeft; // > 0 while the old stream fades out before a swap
@@ -60,9 +62,14 @@ public sealed class AiVoiceSampleProvider : ISampleProvider
     {
         if (!running)
         {
-            if (!enabled) return source.Read(buffer, offset, count);
+            if (!enabled)
+            {
+                started = true;
+                return source.Read(buffer, offset, count);
+            }
             running = true;
-            mix = 0;
+            mix = started ? 0 : MixRamp;
+            started = true;
             swapLeft = 0;
             active = requested;
             active?.BeginGeneration();

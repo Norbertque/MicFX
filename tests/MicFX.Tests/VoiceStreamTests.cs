@@ -392,6 +392,47 @@ public class VoiceStreamTests
     }
 
     [Fact]
+    public void EngineStartedWithTheVoiceOn_NeverLetsTheRealVoiceThrough()
+    {
+        var input = Noise(48000);
+        // The model is still loading: silence from the very first sample.
+        var loading = new AiVoiceSampleProvider(TestSignals.FromArray(input)) { Enabled = true };
+        var output = new float[input.Length];
+        for (int pos = 0; pos < output.Length; pos += 480) loading.Read(output, pos, 480);
+        Assert.All(output, v => Assert.Equal(0f, v));
+
+        // The engine restarted (a device changed) while the voice was running.
+        using var rig = new Rig(input);
+        rig.Run(FirstBlock, 480);
+        for (int i = 0; i < FirstBlock; i++) Assert.Equal(0f, rig.Output[i]);
+    }
+
+    [Fact]
+    public void SwitchedOffAtTheStart_ThenOn_StillCrossfades()
+    {
+        var input = Sine(48000);
+        using var rig = new Rig(input);
+        rig.Provider.Enabled = false;
+        rig.Run(4800, 480);
+        rig.Provider.Enabled = true;
+        rig.Run(input.Length, 480);
+        Assert.Equal(input[..4800], rig.Output[..4800]);
+        float sineStep = 0.5f * 2 * MathF.PI * 80 / 48000;
+        Assert.True(MaxStep(rig.Output, 0, input.Length) < sineStep * 2f);
+    }
+
+    [Fact]
+    public void ModelThatThrows_RaisesFaultedOnce()
+    {
+        var input = Sine(48000 * 3);
+        using var rig = new Rig(input, new FakeModel { Throws = c => c >= 8 });
+        var seen = new List<string?>();
+        rig.Stream.Faulted += () => seen.Add(rig.Stream.Fault);
+        rig.Run(input.Length, 480);
+        Assert.Equal(new[] { "out of memory" }, seen);
+    }
+
+    [Fact]
     public void SwitchingOnAndOff_IsClickFree()
     {
         var input = Sine(48000 * 4);

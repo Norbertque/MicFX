@@ -194,6 +194,9 @@ public sealed class VoiceStream : IDisposable
     /// <summary>Set when the model failed; the stream is silent from then on.</summary>
     public string? Fault => fault;
 
+    /// <summary>Raised once, on the worker thread, when <see cref="Fault"/> is set.</summary>
+    public event Action? Faulted;
+
     /// <summary>Time the last model call took.</summary>
     public float LastComputeMs => Volatile.Read(ref lastComputeMs);
 
@@ -406,6 +409,7 @@ public sealed class VoiceStream : IDisposable
             {
                 fault = ex.Message;
                 faulted = true;
+                Faulted?.Invoke();
                 return false;
             }
             Volatile.Write(ref lastComputeMs, (float)Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
