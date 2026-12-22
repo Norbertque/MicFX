@@ -254,7 +254,7 @@ public partial class MainWindow
     {
         denoiseUiUpdating = true;   // range changes coerce Value; don't store those
         bool ai = mode == "Ai";
-        sliderDenoise.Maximum = ai ? RnNoiseSampleProvider.MaxReductionUnlimited : 30;
+        sliderDenoise.Maximum = ai ? AiDenoiseSampleProvider.MaxReductionUnlimited : 30;
         sliderDenoise.Minimum = 6;
         sliderDenoise.Value = ai ? settings.AiMaxReductionDb : settings.DenoiseStrengthDb;
         sliderDenoiseMode = mode;
@@ -265,7 +265,7 @@ public partial class MainWindow
     {
         bool ai = sliderDenoiseMode == "Ai";
         chkVoiceGate.Visibility = ai ? Visibility.Visible : Visibility.Collapsed; // needs the AI's speech detection
-        lblDenoise.Text = ai && sliderDenoise.Value >= RnNoiseSampleProvider.MaxReductionUnlimited - 0.5
+        lblDenoise.Text = ai && sliderDenoise.Value >= AiDenoiseSampleProvider.MaxReductionUnlimited - 0.5
             ? "Max"
             : $"{sliderDenoise.Value:0} dB";
     }

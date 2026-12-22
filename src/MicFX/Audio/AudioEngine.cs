@@ -46,7 +46,7 @@ public class AudioEngine : IDisposable
     private VolumeSampleProvider? masterVolume;
     private VolumeSampleProvider? monitorVoiceVolume;
     private VolumeSampleProvider? monitorSoundVolume;
-    private RnNoiseSampleProvider? aiDenoise;
+    private AiDenoiseSampleProvider? aiDenoise;
     private NoiseSuppressionSampleProvider? denoise;
     private NoiseGateSampleProvider? gate;
     private AiVoiceSampleProvider? aiVoice;
@@ -73,7 +73,7 @@ public class AudioEngine : IDisposable
     private bool denoiseEnabled;
     private float denoiseStrengthDb = 18f;
     private string denoiseMode = "Ai";
-    private float aiMaxReductionDb = RnNoiseSampleProvider.MaxReductionUnlimited;
+    private float aiMaxReductionDb = AiDenoiseSampleProvider.MaxReductionUnlimited;
     private bool voiceGateEnabled;
     private bool compEnabled;
     private float compAmount = 50f;
@@ -114,9 +114,9 @@ public class AudioEngine : IDisposable
         {
             int total = CaptureLatencyMs + OutputLatencyMs + 1; // + safety limiter lookahead
             if (denoiseEnabled)
-                total += denoiseMode == "Ai" && RnNoiseSampleProvider.IsAvailable
-                    ? RnNoiseSampleProvider.AlgorithmicDelay * 1000 / SampleRate  // 20 ms
-                    : 5;                                                          // spectral hop
+                total += denoiseMode == "Ai" && AiDenoiseAvailable
+                    ? DeepFilterNet.DelaySamples * 1000 / SampleRate  // 30 ms
+                    : 5;                                              // spectral hop
             var stream = aiVoiceStream;
             if (aiVoiceEnabled && stream != null) total += stream.Timing.Delay * 1000 / SampleRate;
             return total;
@@ -182,7 +182,8 @@ public class AudioEngine : IDisposable
 
         // Keep mouth-to-output latency bounded despite mic/output clock drift.
         ISampleProvider mic = new BufferedResamplingSampleProvider(micBuffer, SampleRate, BufferTargetMs);
-        aiDenoise = new RnNoiseSampleProvider(mic);
+        mic = new VoiceInputSampleProvider(mic);
+        aiDenoise = new AiDenoiseSampleProvider(mic);
         denoise = new NoiseSuppressionSampleProvider(aiDenoise) { ReductionDb = denoiseStrengthDb };
         ApplyDenoise();
         mic = denoise;
@@ -468,11 +469,11 @@ public class AudioEngine : IDisposable
         }
     }
 
-    /// <summary>True when the native RNNoise library is loadable on this machine.</summary>
-    public static bool AiDenoiseAvailable => RnNoiseSampleProvider.IsAvailable;
+    /// <summary>True when the AI noise suppression can be used on this machine.</summary>
+    public static bool AiDenoiseAvailable => AiDenoiseSampleProvider.IsAvailable(AiDenoiseEngine.DeepFilterNet);
 
     /// <summary>Why AI suppression is unavailable, when it is.</summary>
-    public static string? AiDenoiseUnavailableReason => RnNoiseSampleProvider.UnavailableReason;
+    public static string? AiDenoiseUnavailableReason => AiDenoiseSampleProvider.UnavailableReason(AiDenoiseEngine.DeepFilterNet);
 
     public void SetDenoise(bool enabled, float strengthDb, string mode, float aiMaxReductionDb, bool voiceGate)
     {
@@ -486,7 +487,7 @@ public class AudioEngine : IDisposable
 
     private void ApplyDenoise()
     {
-        bool useAi = denoiseEnabled && denoiseMode == "Ai" && RnNoiseSampleProvider.IsAvailable;
+        bool useAi = denoiseEnabled && denoiseMode == "Ai" && AiDenoiseAvailable;
         if (aiDenoise != null)
         {
             aiDenoise.Enabled = useAi;
