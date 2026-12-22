@@ -10,6 +10,9 @@ dist/
 .idea/
 *.suo
 
+# Python
+__pycache__/
+
 # OS
 Thumbs.db
 .DS_Store
