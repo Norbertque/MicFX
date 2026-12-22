@@ -21,6 +21,8 @@
   <ItemGroup>
     <Compile Include="../../src/MicFX/Audio/*.cs" Exclude="../../src/MicFX/Audio/AudioEngine.cs" LinkBase="Audio" />
     <Compile Include="../../src/MicFX/AiVoice/*.cs" LinkBase="AiVoice" />
+    <!-- For AiVoiceController, which decides by the settings. -->
+    <Compile Include="../../src/MicFX/Models/AppSettings.cs" Link="Models/AppSettings.cs" />
     <None Include="../MicFX.Tests/Fixtures/gen-micfx.onnx" Link="gen-micfx.onnx" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
