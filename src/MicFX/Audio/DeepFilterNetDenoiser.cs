@@ -3,7 +3,9 @@ using System.Runtime.CompilerServices;
 namespace MicFX.Audio;
 
 /// <summary>
-/// DeepFilterNet3 for a live microphone.
+/// DeepFilterNet3 for a live microphone, with RNNoise as a second opinion on
+/// what is a voice (see <see cref="VoiceSafeguard"/>; without its library a
+/// plainer safeguard takes over).
 ///
 /// The model expects speech at a usual recording level and mutes anything
 /// quieter than about -50 dBFS, which is where some microphones put a normal
@@ -66,8 +68,10 @@ public sealed class DeepFilterNetDenoiser : IFrameDenoiser
     /// <summary>Why the model cannot be used, when IsAvailable is false.</summary>
     public static string? UnavailableReason => loadError.Value;
 
-    private readonly DeepFilterNet model = new() { KeepLoudVoice = true };
+    private readonly DeepFilterNet model = new() { KeepVoice = true };
+    private readonly RnNoiseDenoiser? secondOpinion;
     private readonly float[] scaled = new float[FrameSize];
+    private readonly float[] opinion = new float[FrameSize];
 
     // Gain at the end of each of the last frames, newest first. The output is
     // three frames behind, so its gain ramps from the last entry to the one before.
@@ -84,11 +88,20 @@ public sealed class DeepFilterNetDenoiser : IFrameDenoiser
 
     internal DeepFilterNet Model => model;
 
-    public DeepFilterNetDenoiser() => Reset();
+    public DeepFilterNetDenoiser() : this(useRnNoise: true)
+    {
+    }
+
+    internal DeepFilterNetDenoiser(bool useRnNoise)
+    {
+        if (useRnNoise && RnNoiseDenoiser.IsAvailable) secondOpinion = new RnNoiseDenoiser();
+        Reset();
+    }
 
     public void Reset()
     {
         model.Reset();
+        secondOpinion?.Reset();
         gainDb = 0f;
         loudestDb = DigitalSilenceDb;
         framesWithoutSpeech = 0;
@@ -106,14 +119,32 @@ public sealed class DeepFilterNetDenoiser : IFrameDenoiser
 
         float from = gains[1], step = (gains[0] - from) / FrameSize;
         for (int i = 0; i < FrameSize; i++) scaled[i] = input[i] * (from + step * (i + 1));
-        model.Process(scaled, scaled, gainDb);
+        float probability = 1f;
+        if (secondOpinion == null)
+        {
+            model.Process(scaled, scaled, gainDb);
+        }
+        else
+        {
+            probability = secondOpinion.Process(scaled, opinion);
+            model.Process(scaled, scaled, gainDb, opinion, probability);
+        }
         from = gains[^1];
         step = (gains[^2] - from) / FrameSize;
         for (int i = 0; i < FrameSize; i++) output[i] = scaled[i] / (from + step * (i + 1));
 
-        // -15..35 dB to 0..1. What the safeguard keeps counts as voice, or a voice gate would mute it after all.
-        return MathF.Max(Math.Clamp((model.LocalSnrDb + 15f) / 50f, 0f, 1f), model.LoudVoice);
+        return SpeechScore(model.LocalSnrDb, model.SafeguardMix, probability);
     }
+
+    /// <summary>
+    /// For the voice gate: the local SNR of -15..35 dB as 0..1. What the
+    /// safeguard keeps counts as voice, or the gate would mute it after all, but
+    /// only from its second frame on, because a key stroke can fool RNNoise for
+    /// one. And RNNoise has to agree: clicks that have a high SNR for
+    /// DeepFilterNet3 are often none for RNNoise, and the other way around.
+    /// </summary>
+    internal static float SpeechScore(float snrDb, float safeguard, float rnNoiseProbability) =>
+        MathF.Min(Math.Clamp(MathF.Max((snrDb + 15f) / 50f, 2f * safeguard - 1f), 0f, 1f), rnNoiseProbability);
 
     /// <summary>Sets the gain at once by the first sound after a reset.</summary>
     private void StartWith(ReadOnlySpan<float> input)
@@ -143,7 +174,5 @@ public sealed class DeepFilterNetDenoiser : IFrameDenoiser
 
     private static float ToLinear(float db) => MathF.Pow(10f, db / 20f);
 
-    public void Dispose()
-    {
-    }
+    public void Dispose() => secondOpinion?.Dispose();
 }

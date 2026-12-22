@@ -46,7 +46,7 @@ public class DeepFilterNetTests
     [InlineData(true, true)]
     public void MatchesThePublishedModel(bool portable, bool keepLoudVoice)
     {
-        var model = new DeepFilterNet(portable) { KeepLoudVoice = keepLoudVoice };
+        var model = new DeepFilterNet(portable) { KeepVoice = keepLoudVoice };
         var expected = TestSignals.ReadS16(TestSignals.Fixture(keepLoudVoice ? "dfn3-loud.s16" : "dfn3-model.s16"));
         double difference = TestSignals.DifferenceDb(Run(model, Input), expected);
         output.WriteLine($"difference {difference:F1} dB");

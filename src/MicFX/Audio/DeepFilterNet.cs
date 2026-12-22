@@ -57,10 +57,7 @@ public sealed class DeepFilterNet
         2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 5, 5, 7, 7, 8, 10, 12, 13, 15, 18, 20, 24, 28, 31, 37, 42, 50, 56, 67
     };
 
-    // Loud-voice safeguard, see KeepLoudVoice.
     private const int LevelFirstBin = 2, LevelLastBin = 199;   // 100 Hz to 10 kHz
-    private const float LoudMarginDb = 5f, LoudSpanDb = 6f, LoudShare = 0.5f;
-    private const int LoudFrames = 12;
     private const float SilenceDb = -114f;                     // what LevelDb makes of digital silence
 
     private static readonly float[] window = MakeWindow();
@@ -76,38 +73,35 @@ public sealed class DeepFilterNet
     private readonly float[] bandMean = new float[Bands], binMean = new float[DfBins];
     internal readonly float[] BandFeatures = new float[Bands];
     internal readonly float[] ReFeatures = new float[DfBins], ImFeatures = new float[DfBins];
-    private readonly float[] recentLevels = new float[LoudFrames];
+    private readonly float[] otherSamples = new float[Size]; // the last two frames of the second opinion
+    private readonly float[] otherRe = new float[Bins], otherIm = new float[Bins];
+    private readonly VoiceSafeguard safeguard = new();
     private int newest;       // index of the newest spectrum
     private int framesSeen;   // counts up to Lookahead
-    private int levelPos;
 
     /// <summary>
-    /// Safeguard for shouts and screams, which the model takes for noise. Once
-    /// a talker's level is known, a sound about as loud as their normal voice
-    /// (no more than <c>5 dB</c> below it, for at least 120 ms) is cut by 6 dB
-    /// at most. It never acts where the model leaves the sound alone, and noise
-    /// more than 5 dB below the voice is removed as before. Measured on 8
-    /// talkers: screams lose 5 dB instead of 25, noise in the pauses is unchanged.
+    /// Keeps voices that the model takes for noise, see <see cref="VoiceSafeguard"/>.
+    /// Off, the output is the model's own.
     /// </summary>
-    public bool KeepLoudVoice { get; set; }
+    public bool KeepVoice { get; set; }
 
     /// <summary>The model's estimate of the local signal-to-noise ratio of the last frame, -15..35 dB.</summary>
     public float LocalSnrDb { get; private set; } = -15f;
-
-    /// <summary>How far the safeguard is active on the last frame, 0..1.</summary>
-    public float LoudVoice { get; private set; }
 
     /// <summary>Level of the last frame between 100 Hz and 10 kHz in dBFS (RMS), before the noise was removed.</summary>
     public float InputLevelDb { get; private set; } = SilenceDb;
 
     /// <summary>True when the last frame was clear speech that the model left alone.</summary>
-    public bool ClearSpeech { get; private set; }
+    public bool ClearSpeech => safeguard.ClearSpeech;
+
+    /// <summary>How far the safeguard replaces the model's output in the last frame, 0..1.</summary>
+    public float SafeguardMix => safeguard.Active;
 
     /// <summary>
     /// Level of the talker's voice between 100 Hz and 10 kHz in dBFS (RMS),
     /// following the louder parts of clear speech; NaN before any was heard.
     /// </summary>
-    public float TalkerLevelDb { get; private set; } = float.NaN;
+    public float TalkerLevelDb => safeguard.TalkerLevelDb;
 
     /// <param name="portable">Use the Vector&lt;T&gt; kernels even where AVX2 is available (for the tests).</param>
     public DeepFilterNet(bool portable = false)
@@ -123,7 +117,7 @@ public sealed class DeepFilterNet
     /// </summary>
     public static void WarmUp()
     {
-        var model = new DeepFilterNet { KeepLoudVoice = true };
+        var model = new DeepFilterNet { KeepVoice = true };
         var frame = new float[FrameSize];
         var random = new Random(1);
         for (int n = 0; n < 40; n++)
@@ -169,15 +163,12 @@ public sealed class DeepFilterNet
         Array.Clear(overlap);
         for (int b = 0; b < Bands; b++) bandMean[b] = -60f - 30f * b / (Bands - 1);
         for (int k = 0; k < DfBins; k++) binMean[k] = 0.001f - 0.0009f * k / (DfBins - 1);
-        Array.Fill(recentLevels, float.PositiveInfinity);
+        Array.Clear(otherSamples);
+        safeguard.Reset();
         newest = 0;
         framesSeen = 0;
-        levelPos = 0;
         LocalSnrDb = -15f;
-        LoudVoice = 0f;
         InputLevelDb = SilenceDb;
-        ClearSpeech = false;
-        TalkerLevelDb = float.NaN;
     }
 
     /// <summary>
@@ -187,8 +178,12 @@ public sealed class DeepFilterNet
     /// </summary>
     /// <param name="gainDb">Gain already applied to this input at its end. It may change from call to
     /// call: the running means follow it, and the levels this class reports are those before it.</param>
+    /// <param name="other">What RNNoise made of the same input: its latest 480 samples, which are 960
+    /// behind the input. Empty when it is not running.</param>
+    /// <param name="otherProbability">RNNoise's speech probability from the same call.</param>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public void Process(ReadOnlySpan<float> input, Span<float> output, float gainDb = 0f)
+    public void Process(ReadOnlySpan<float> input, Span<float> output, float gainDb = 0f,
+        ReadOnlySpan<float> other = default, float otherProbability = 0f)
     {
         float gainChangeDb = framesSeen == 0 ? 0f : gainDb - frameGainDb[newest];
         Analyse(input, gainDb);
@@ -200,7 +195,7 @@ public sealed class DeepFilterNet
         ApplyMask(specRe[centre], specIm[centre]);
         ApplyFilter();
         if (framesSeen < Lookahead) framesSeen++;
-        else FollowTalker(specRe[centre], specIm[centre], frameGainDb[centre]);
+        else KeepVoices(specRe[centre], specIm[centre], frameGainDb[centre], other, otherProbability);
 
         Synthesise(output);
     }
@@ -302,40 +297,42 @@ public sealed class DeepFilterNet
         windowed.AsSpan(FrameSize).CopyTo(overlap);
     }
 
-    /// <summary>Tracks the talker's level and applies <see cref="KeepLoudVoice"/> to the output spectrum.</summary>
+    /// <summary>Tracks the talker's level and applies the safeguard to the output spectrum.</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private void FollowTalker(float[] re, float[] im, float gainDb)
+    private void KeepVoices(float[] re, float[] im, float gainDb, ReadOnlySpan<float> other, float otherProbability)
     {
         float before = LevelDb(re, im) - gainDb, after = LevelDb(outRe, outIm) - gainDb;
         InputLevelDb = before;
-        ClearSpeech = LocalSnrDb > 10f && after > before - 3f;
-        if (ClearSpeech)
-        {
-            if (float.IsNaN(TalkerLevelDb)) TalkerLevelDb = before;
-            TalkerLevelDb += (before - TalkerLevelDb) * (before > TalkerLevelDb ? 0.02f : 0.004f);
-        }
+        safeguard.Follow(before, after, LocalSnrDb);
+        if (!KeepVoice) return;
 
-        recentLevels[levelPos] = before;
-        levelPos = (levelPos + 1) % LoudFrames;
-        float want = 0f;
-        if (KeepLoudVoice && !float.IsNaN(TalkerLevelDb))
+        if (other.IsEmpty)
         {
-            float steady = float.PositiveInfinity;
-            foreach (float level in recentLevels) steady = MathF.Min(steady, level);
-            want = Math.Clamp((steady - (TalkerLevelDb - LoudMarginDb)) / LoudSpanDb, 0f, 1f)
-                * Math.Clamp((before - after - 6f) / 6f, 0f, 1f);
-        }
-        LoudVoice += (want - LoudVoice) * (want > LoudVoice ? 0.5f : 0.2f);
-        if (LoudVoice < 1e-4f && want == 0f)
-        {
-            LoudVoice = 0f;
+            MixIn(re, im, safeguard.KeepLoudVoice(before, after));
             return;
         }
-        float dry = LoudShare * LoudVoice, wet = 1f - dry;
+        // RNNoise lags one frame less, so with its newest frame it has just
+        // finished the 960 samples that this spectrum covers: no extra delay.
+        otherSamples.AsSpan(FrameSize).CopyTo(otherSamples);
+        other[..FrameSize].CopyTo(otherSamples.AsSpan(FrameSize));
+        float otherLevel = float.NegativeInfinity;
+        if (safeguard.NeedsSecondOpinion(otherProbability))
+        {
+            for (int i = 0; i < Size; i++) windowed[i] = otherSamples[i] * window[i] * (1f / Size);
+            fft.Forward(windowed, otherRe, otherIm);
+            otherLevel = LevelDb(otherRe, otherIm) - gainDb;
+        }
+        MixIn(otherRe, otherIm, safeguard.SecondOpinion(after, otherLevel, otherProbability));
+    }
+
+    private void MixIn(float[] re, float[] im, float share)
+    {
+        if (share == 0f) return;
+        float rest = 1f - share;
         for (int k = 0; k < Bins; k++)
         {
-            outRe[k] = outRe[k] * wet + re[k] * dry;
-            outIm[k] = outIm[k] * wet + im[k] * dry;
+            outRe[k] = outRe[k] * rest + re[k] * share;
+            outIm[k] = outIm[k] * rest + im[k] * share;
         }
     }
 

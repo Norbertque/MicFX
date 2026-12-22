@@ -96,8 +96,8 @@ public sealed class RnNoiseDenoiser : IFrameDenoiser
                 output[..FrameSize].Clear();
                 return 0f;
             }
-            // RNNoise expects float samples in the 16-bit range.
-            for (int i = 0; i < FrameSize; i++) frameIn[i] = input[i] * 32768f;
+            // RNNoise expects float samples in the 16-bit range. Anything else than a number would stay in its state for good.
+            for (int i = 0; i < FrameSize; i++) frameIn[i] = MathF.Abs(input[i]) < 1e6f ? input[i] * 32768f : 0f;
             float probability = Native.rnnoise_process_frame(state, frameOut, frameIn);
             for (int i = 0; i < FrameSize; i++) output[i] = frameOut[i] / 32768f;
             return probability;
