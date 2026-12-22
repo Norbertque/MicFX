@@ -4,9 +4,6 @@ using NAudio.Wave.SampleProviders;
 
 namespace MicFX.Audio;
 
-/// <summary>One meter update: levels in dB plus clip warnings.</summary>
-public readonly record struct LevelReport(float InputDb, float OutputDb, bool InputHot, bool OutputLimited);
-
 /// <summary>
 /// Owns the whole real-time graph:
 ///

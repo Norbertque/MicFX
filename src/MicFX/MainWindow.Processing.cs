@@ -30,7 +30,6 @@ public partial class MainWindow
     private readonly Complex[] spectrumFft = new Complex[SpectrumTapSampleProvider.WindowSize];
 
     private float[] eqFrequencies = EqualizerSampleProvider.BuildFrequencies(10);
-    private DispatcherTimer? spectrumTimer;
 
     // ---------- EQ sliders and spectrum bars ----------
 
@@ -104,34 +103,71 @@ public partial class MainWindow
         }
     }
 
+    // ---------- drawing ----------
+
+    // One timer draws everything that moves: meters, spectrum and clip
+    // progress. Drawing costs far more than measuring (each frame is laid out
+    // and rendered again), so it follows what can be seen: about 15 times a
+    // second while MicFX is in use, 5 while another window is, and not at all
+    // while MicFX is minimised or in the tray.
+    private static readonly TimeSpan DrawInterval = TimeSpan.FromMilliseconds(66);
+    private static readonly TimeSpan InactiveDrawInterval = TimeSpan.FromMilliseconds(200);
+    private readonly DispatcherTimer drawTimer = new();
+
+    private void StartDrawing()
+    {
+        drawTimer.Tick += (_, _) => Draw();
+        IsVisibleChanged += (_, _) => UpdateDrawRate();
+        StateChanged += (_, _) => UpdateDrawRate();
+        Activated += (_, _) => UpdateDrawRate();
+        Deactivated += (_, _) => UpdateDrawRate();
+        UpdateDrawRate();
+    }
+
+    private void UpdateDrawRate()
+    {
+        if (!IsVisible || WindowState == WindowState.Minimized)
+        {
+            drawTimer.Stop();
+            return;
+        }
+        var interval = IsActive ? DrawInterval : InactiveDrawInterval;
+        if (drawTimer.IsEnabled && drawTimer.Interval == interval) return;
+        if (!drawTimer.IsEnabled) levels.Take(); // the peak of all the time nobody looked
+        drawTimer.Interval = interval;
+        drawTimer.Start();
+        Draw(); // up to date at once, not after the first interval
+    }
+
+    private void Draw()
+    {
+        UpdateMeters();
+        UpdateSpectrum();
+        UpdateProgress();
+    }
+
     // Clip warnings stay lit briefly so a single hot peak is still noticeable.
     private static readonly TimeSpan ClipHold = TimeSpan.FromMilliseconds(700);
     private DateTime inputHotUntil;
     private DateTime outputLimitedUntil;
-
-    // Set on the UI thread, read on the audio thread: while the window is
-    // hidden in the tray, level reports are dropped instead of drawn.
-    private volatile bool metersVisible;
+    private readonly LevelMailbox levels = new(); // filled by the audio thread
     private bool inputWarningShown;
     private bool outputWarningShown;
 
-    /// <summary>Called on the audio thread ~20 times a second.</summary>
-    private void OnLevels(LevelReport r)
+    private void UpdateMeters()
     {
-        if (!metersVisible) return;
-        Dispatcher.BeginInvoke(() =>
+        var now = DateTime.UtcNow;
+        if (levels.Take() is { } r && engine.IsRunning)
         {
-            var now = DateTime.UtcNow;
             if (r.InputHot) inputHotUntil = now + ClipHold;
             if (r.OutputLimited) outputLimitedUntil = now + ClipHold;
-
             meterIn.Value = DbToPercent(r.InputDb);
             meterOut.Value = DbToPercent(r.OutputDb);
-            SetMeterWarning(meterIn, ref inputWarningShown, now < inputHotUntil,
-                "Input is clipping — lower Mic gain (or the mic's own gain in Windows).");
-            SetMeterWarning(meterOut, ref outputWarningShown, now < outputLimitedUntil,
-                "Output hit the limiter — it's being held under -1 dBFS so it won't distort, but you're louder than needed.");
-        });
+        }
+        SetMeterWarning(meterIn, ref inputWarningShown, now < inputHotUntil,
+            "Input is clipping — lower Mic gain (or the mic's own gain in Windows).");
+        SetMeterWarning(meterOut, ref outputWarningShown, now < outputLimitedUntil,
+            "Output hit the limiter — it's being held under -1 dBFS so it won't distort, but you're louder than needed.");
     }
 
     private void SetMeterWarning(ProgressBar meter, ref bool shown, bool warn, string why)
@@ -146,20 +182,12 @@ public partial class MainWindow
 
     // ---------- spectrum ----------
 
-    private void StartSpectrumTimer()
-    {
-        spectrumTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(66) };
-        spectrumTimer.Tick += (_, _) => UpdateSpectrum();
-        spectrumTimer.Start();
-    }
-
     private static readonly float[] SpectrumWindow = Enumerable.Range(0, SpectrumTapSampleProvider.WindowSize)
         .Select(i => (float)FastFourierTransform.HannWindow(i, SpectrumTapSampleProvider.WindowSize))
         .ToArray();
 
     private void UpdateSpectrum()
     {
-        if (!IsVisible) return;
         if (!engine.CopySpectrumSamples(spectrumSamples))
         {
             foreach (var bar in spectrumBars) bar.Height = 2;

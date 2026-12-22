@@ -49,8 +49,7 @@ public partial class MainWindow : Window
         BuildSpectrumBars();
         BuildAccentSwatches();
         icSounds.ItemsSource = sounds;
-        engine.LevelsAvailable += OnLevels;
-        IsVisibleChanged += (_, _) => metersVisible = IsVisible;
+        engine.LevelsAvailable += levels.Post;
         engine.ClipEnded += OnClipEndedUi;
         engine.MonitorFailed += _ => Dispatcher.BeginInvoke(OnMonitorFailed);
         engine.OutputFailed += ex => Dispatcher.BeginInvoke(() => OnOutputFailed(ex));
@@ -77,7 +76,7 @@ public partial class MainWindow : Window
         // The stop-all box releases the hotkeys while focused; re-register when
         // the menu closes in case it never got its LostKeyboardFocus.
         menuPopup.Closed += (_, _) => RefreshHotkeys();
-        StartSpectrumTimer();
+        StartDrawing();
         TryAutoStart();
         Dispatcher.BeginInvoke(ResumeAiVoice, DispatcherPriority.Background);
         CheckCableSetup();

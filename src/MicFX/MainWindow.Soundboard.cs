@@ -2,7 +2,6 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Threading;
 using MicFX.Audio;
 using MicFX.Models;
 using Microsoft.Win32;
@@ -14,7 +13,6 @@ public partial class MainWindow
     private readonly Dictionary<SoundTile, object> loopingClips = new();
     // Every clip that is playing, oldest first: the newest play of a tile drives its progress bar.
     private readonly List<(object Handle, SoundTile Tile)> playingClips = new();
-    private DispatcherTimer? progressTimer;
     private readonly SoundLibrary library = SoundLibrary.Default;
     private readonly object libraryLock = new();
     private HotkeyManager? hotkeys;
@@ -302,7 +300,6 @@ public partial class MainWindow
             playingClips.Add((handle, tile));
             tile.Progress = 0;
             tile.IsPlaying = true;
-            StartProgressTimer();
             if (tile.Loop)
             {
                 loopingClips[tile] = handle;
@@ -339,25 +336,9 @@ public partial class MainWindow
         });
     }
 
-    private void StartProgressTimer()
-    {
-        if (progressTimer == null)
-        {
-            progressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(66) };
-            progressTimer.Tick += (_, _) => UpdateProgress();
-        }
-        progressTimer.Start();
-    }
-
-    /// <summary>Moves the progress bars (~15 fps); the timer stops itself when nothing plays.</summary>
+    /// <summary>Moves the progress bars of the clips that are playing.</summary>
     private void UpdateProgress()
     {
-        if (playingClips.Count == 0)
-        {
-            progressTimer?.Stop();
-            return;
-        }
-        if (!IsVisible) return;
         foreach (var (handle, tile) in playingClips) // newest last, so it wins
         {
             if (engine.ClipProgress(handle) is double progress)
