@@ -10,7 +10,7 @@ namespace MicFX.Audio;
 /// voice. This class brings the voice to about -26 dBFS first and takes
 /// exactly that gain back out of the result, sample by sample, so only the
 /// model notices. Measured on 8 talkers with fan noise 25 dB below: from -70
-/// to -14 dBFS the voice changes by 0.2 to 0.4 dB; without the gain it is
+/// to -14 dBFS the voice changes by 0.2 to 0.3 dB; without the gain it is
 /// gone at -55 (-27 dB) and below.
 ///
 /// The gain does not have to be exact, the model works well from -44 to about
@@ -19,25 +19,33 @@ namespace MicFX.Audio;
 /// <item>It follows <see cref="DeepFilterNet.TalkerLevelDb"/>, which only
 /// moves during clear speech.</item>
 /// <item>Before the talker is known, and again after 3 s without clear
-/// speech, it goes by the loudest recent sound instead. It starts at +18 dB,
-/// which puts any voice between -62 and -18 dBFS in range from the first word.</item>
+/// speech, it goes by the loudest recent sound instead.</item>
 /// </list>
+/// It must be about right from the first frame on, though: what the model
+/// hears first shapes how it treats the voice for many seconds. So the first
+/// 50 ms of sound set the gain at once. With a fixed start at +18 dB, a voice
+/// at -26 dBFS over a loud fan (10 dB below) had 4.4% of its frames cut by
+/// more than 9 dB; now it is 2.4%, against 2.1% with the ideal gain.
 /// </summary>
 public sealed class DeepFilterNetDenoiser : IFrameDenoiser
 {
     private const int FrameSize = DeepFilterNet.FrameSize;
 
-    private const float VoiceTargetDb = -26f;
+    // For TalkerLevelDb, which follows the louder parts: 3 dB above the average level of the speech.
+    private const float VoiceTargetDb = -23f;
     private const float MinGainDb = -12f, MaxGainDb = 36f;
-    // 10 dB/s up, 30 dB/s down: a voice that is too loud for the model suffers sooner than one that is too quiet.
+    // 10 dB/s up, 30 dB/s down. Not critical: ten times faster measured the same.
     private const float RisePerFrameDb = 0.1f, FallPerFrameDb = 0.3f;
 
     // While the talker's level is unknown (or may have changed).
-    private const float StartGainDb = 18f, MaxUnknownGainDb = 24f;
-    private const float LoudestTargetDb = -36f;
+    private const float MaxUnknownGainDb = 24f;
+    // 10 dB below the target for the talker, because it may be noise: at -30 dBFS more of it
+    // stays, at -36 a quiet voice starts to suffer.
+    private const float LoudestTargetDb = -33f;
     private const float LoudestDecayPerFrameDb = 0.05f;   // 5 dB/s
     private const float DigitalSilenceDb = -100f;
     private const int FramesWithoutSpeech = 300;
+    private const int FirstFrames = 5;
 
     private static readonly Lazy<string?> loadError = new(() =>
     {
@@ -67,6 +75,7 @@ public sealed class DeepFilterNetDenoiser : IFrameDenoiser
     private float gainDb;
     private float loudestDb;
     private int framesWithoutSpeech;
+    private int framesHeard;   // up to FirstFrames, digital silence does not count
 
     public int DelaySamples => DeepFilterNet.DelaySamples;
 
@@ -80,16 +89,18 @@ public sealed class DeepFilterNetDenoiser : IFrameDenoiser
     public void Reset()
     {
         model.Reset();
-        gainDb = StartGainDb;
-        loudestDb = LoudestTargetDb - StartGainDb;
+        gainDb = 0f;
+        loudestDb = DigitalSilenceDb;
         framesWithoutSpeech = 0;
+        framesHeard = 0;
         Array.Fill(gains, ToLinear(gainDb));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public float Process(ReadOnlySpan<float> input, Span<float> output)
     {
-        gainDb = Math.Clamp(WantedGainDb(), gainDb - FallPerFrameDb, gainDb + RisePerFrameDb);
+        if (framesHeard < FirstFrames) StartWith(input);
+        else gainDb = Math.Clamp(WantedGainDb(), gainDb - FallPerFrameDb, gainDb + RisePerFrameDb);
         gains.AsSpan(0, gains.Length - 1).CopyTo(gains.AsSpan(1));
         gains[0] = ToLinear(gainDb);
 
@@ -104,17 +115,31 @@ public sealed class DeepFilterNetDenoiser : IFrameDenoiser
         return MathF.Max(Math.Clamp((model.LocalSnrDb + 15f) / 50f, 0f, 1f), model.LoudVoice);
     }
 
+    /// <summary>Sets the gain at once by the first sound after a reset.</summary>
+    private void StartWith(ReadOnlySpan<float> input)
+    {
+        float power = 0f;
+        for (int i = 0; i < FrameSize; i++) power += input[i] * input[i];
+        float level = 10f * MathF.Log10(power / FrameSize + 1e-20f);
+        if (!(level > DigitalSilenceDb && level < 60f)) return;   // what a broken driver sends is no sound
+
+        loudestDb = MathF.Max(level, loudestDb);
+        gainDb = GainForLoudest();
+        if (framesHeard++ == 0) Array.Fill(gains, ToLinear(gainDb));   // only silence came before
+    }
+
     private float WantedGainDb()
     {
         framesWithoutSpeech = model.ClearSpeech ? 0 : Math.Min(framesWithoutSpeech + 1, FramesWithoutSpeech);
         float level = model.InputLevelDb, talker = model.TalkerLevelDb;
         if (level > DigitalSilenceDb) loudestDb = MathF.Max(level, loudestDb - LoudestDecayPerFrameDb);
 
-        float want = float.IsNaN(talker) ? MinGainDb : VoiceTargetDb - talker;
-        if (float.IsNaN(talker) || framesWithoutSpeech == FramesWithoutSpeech)
-            want = MathF.Max(want, Math.Clamp(LoudestTargetDb - loudestDb, 0f, MaxUnknownGainDb));
-        return Math.Clamp(want, MinGainDb, MaxGainDb);
+        if (float.IsNaN(talker)) return GainForLoudest();
+        float want = Math.Clamp(VoiceTargetDb - talker, MinGainDb, MaxGainDb);
+        return framesWithoutSpeech < FramesWithoutSpeech ? want : MathF.Max(want, GainForLoudest());
     }
+
+    private float GainForLoudest() => Math.Clamp(LoudestTargetDb - loudestDb, MinGainDb, MaxUnknownGainDb);
 
     private static float ToLinear(float db) => MathF.Pow(10f, db / 20f);
 

@@ -185,13 +185,14 @@ public sealed class DeepFilterNet
     /// <see cref="DelaySamples"/> older, with the noise removed. Input and
     /// output may be the same memory.
     /// </summary>
-    /// <param name="gainDb">Gain already applied to this input, so that <see cref="TalkerLevelDb"/>
-    /// and the safeguard can go by the levels before it.</param>
+    /// <param name="gainDb">Gain already applied to this input at its end. It may change from call to
+    /// call: the running means follow it, and the levels this class reports are those before it.</param>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void Process(ReadOnlySpan<float> input, Span<float> output, float gainDb = 0f)
     {
+        float gainChangeDb = framesSeen == 0 ? 0f : gainDb - frameGainDb[newest];
         Analyse(input, gainDb);
-        ComputeFeatures();
+        ComputeFeatures(gainChangeDb);
         LocalSnrDb = Network.Process(BandFeatures, ReFeatures, ImFeatures);
 
         // The answer is for the frame two back.
@@ -226,10 +227,18 @@ public sealed class DeepFilterNet
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private void ComputeFeatures()
+    private void ComputeFeatures(float gainChangeDb)
     {
         var re = specRe[newest];
         var im = specIm[newest];
+        if (gainChangeDb != 0f)
+        {
+            // The features are relative to the mean of the last second. A gain change must
+            // move that mean along, or the model sees the noise and the voice jump in level.
+            for (int b = 0; b < Bands; b++) bandMean[b] += gainChangeDb;
+            float scale = MathF.Pow(10f, gainChangeDb / 20f);
+            for (int k = 0; k < DfBins; k++) binMean[k] *= scale;
+        }
         for (int b = 0, k = 0; b < Bands; b++)
         {
             int width = BandWidths[b];

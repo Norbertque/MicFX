@@ -275,6 +275,76 @@ public class DeepFilterNetTests
         Assert.True(Math.Abs(change) < 2, $"the vowel changed by {change:F1} dB");
     }
 
+    /// <summary>
+    /// A wrong gain at the start costs voice for many seconds afterwards, so
+    /// the first sound has to set it, whatever silence came before.
+    /// </summary>
+    [Theory]
+    [InlineData(-14, -12f)]   // to -33 dBFS it would be -19, but -12 is the lowest gain
+    [InlineData(-30, -3f)]
+    [InlineData(-50, 17f)]
+    [InlineData(-70, 24f)]    // 37, but 24 is the highest for an unknown talker
+    public void TheFirstSoundSetsTheGain(double noiseDb, float gainDb)
+    {
+        using var denoiser = new DeepFilterNetDenoiser();
+        var random = new Random(3);
+        float[] silence = new float[Frame], noise = new float[Frame], y = new float[Frame];
+        for (int n = 0; n < 20; n++) denoiser.Process(silence, y);
+        Assert.Equal(0f, denoiser.GainDb);
+        foreach (float broken in new[] { float.NaN, float.PositiveInfinity })
+        {
+            Array.Fill(noise, broken);
+            denoiser.Process(noise, y);
+            Assert.Equal(0f, denoiser.GainDb);
+        }
+
+        double amplitude = Math.Sqrt(3) * Math.Pow(10, noiseDb / 20);   // of uniform noise with this RMS
+        for (int n = 0; n < 5; n++)
+        {
+            for (int i = 0; i < Frame; i++) noise[i] = (float)(amplitude * (2 * random.NextDouble() - 1));
+            denoiser.Process(noise, y);
+            Assert.All(y, v => Assert.True(float.IsFinite(v)));
+        }
+        Assert.InRange(denoiser.GainDb, gainDb - 0.7f, gainDb + 0.7f);
+    }
+
+    /// <summary>
+    /// The gain in front of the model may move while somebody speaks. What the
+    /// network gets to see must stay the same once no window covers the change.
+    /// </summary>
+    [Fact]
+    public void AGainChangeDoesNotDisturbTheModel()
+    {
+        var input = Input;
+        const int Change = 60;
+        const float Gain = 4f;
+        for (int i = 0; i < input.Length; i++) input[i] *= 3f;   // well above the fixed floor of the features
+        DeepFilterNet steady = new(), told = new(), untold = new();
+        float[] frame = new float[Frame], louder = new float[Frame], y = new float[Frame];
+        float worstTold = 0f, worstUntold = 0f;
+        for (int n = 0; (n + 1) * Frame <= VowelEnd; n++)
+        {
+            input.AsSpan(n * Frame, Frame).CopyTo(frame);
+            for (int i = 0; i < Frame; i++) louder[i] = n < Change ? frame[i] : frame[i] * Gain;
+            steady.Process(frame, y);
+            told.Process(louder, y, n < Change ? 0f : 20f * MathF.Log10(Gain));
+            untold.Process(louder, y);
+            if (n < Change + 1) continue;
+            worstTold = MathF.Max(worstTold, FeatureDifference(steady, told));
+            worstUntold = MathF.Max(worstUntold, FeatureDifference(steady, untold));
+        }
+        output.WriteLine($"largest change of a feature: {worstTold:F4}, without telling the model {worstUntold:F4}");
+        Assert.True(worstTold < 0.01f, $"a feature changed by {worstTold:F4}");
+        Assert.True(worstUntold > 0.2f, $"only {worstUntold:F4} without telling it; this test no longer shows anything");
+    }
+
+    private static float FeatureDifference(DeepFilterNet a, DeepFilterNet b)
+    {
+        float worst = 0f;
+        for (int i = 0; i < a.BandFeatures.Length; i++) worst = MathF.Max(worst, MathF.Abs(a.BandFeatures[i] - b.BandFeatures[i]));
+        return worst;
+    }
+
     [Fact]
     public void BrokenInputDoesNotStick()
     {
@@ -286,6 +356,19 @@ public class DeepFilterNetTests
         Assert.All(frame, v => Assert.True(float.IsFinite(v)));
         double difference = TestSignals.DifferenceDb(Run(model, Input), Run(new DeepFilterNet(), Input));
         Assert.True(difference < -20, $"differs by {difference:F1} dB");
+
+        // The same for everything around the model.
+        using var broken = new DeepFilterNetDenoiser();
+        Array.Fill(frame, float.NaN);
+        frame[7] = float.PositiveInfinity;
+        broken.Process(frame, frame);
+        float score = 0f;
+        for (int i = 0; i + Frame <= VowelEnd; i += Frame)
+        {
+            score = broken.Process(Input.AsSpan(i, Frame), frame);
+            Assert.All(frame, v => Assert.True(float.IsFinite(v)));
+        }
+        Assert.InRange(score, 0.4f, 1f);
     }
 
     [Fact]
