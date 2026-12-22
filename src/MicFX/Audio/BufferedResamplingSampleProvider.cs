@@ -17,14 +17,17 @@ namespace MicFX.Audio;
 /// can be off by a chunk, but the lowest one is the margin that is left before
 /// a hole. It drops or rises by a whole chunk when the chunks of the two clocks
 /// have slid past each other (every 50 s at 200 ppm), so it is held one read
-/// above the target, and the steering is gentle within that range.
+/// above the target, and the steering is gentle within that range. "One read" is
+/// what the device asks for: when stages in between split that into smaller
+/// reads, <see cref="BeginBlock"/> has to tell.
 ///
 /// What steering cannot handle is done without a click:
 /// <list type="bullet">
 /// <item>Start: silence until there is enough; anything recorded before that is dropped.</item>
 /// <item>Buffer empty: the last 5 ms are played backwards and faded out, then
-/// silence until there is enough again, then a 5 ms fade in. If this
-/// repeats within a minute, the target goes up by 5 ms (at most 30).</item>
+/// silence until there is enough again, then a 5 ms fade in. If this happens
+/// twice within ten minutes, the target goes up by as much as the input was late
+/// and 10 ms (at most 30 ms in all), so it does not go on for the whole session.</item>
 /// <item>More than 25 ms too much (the output stalled): the surplus is skipped with a 10 ms crossfade.</item>
 /// </list>
 /// Read always returns the requested count and costs next to nothing while
@@ -41,9 +44,10 @@ public sealed class BufferedResamplingSampleProvider : ISampleProvider
     private const float FadeMs = 5f;
     private const float SkipFadeMs = 10f;
     private const int BacklogMs = 25;
-    private const int TargetStepMs = 5;
+    private const int TargetSpareMs = 10;     // how late the input was is only known to one read
     private const int MaxTargetRaiseMs = 30;
-    private const int RepeatSeconds = 60;
+    private const int RepeatSeconds = 600;
+    private const float MinSlideMs = 10f;      // capture packets are this long, however small the reads are
     private const int StallMs = 150;           // a gap longer than this is no jitter; a larger target would not have helped
 
     private readonly BufferedWaveProvider buffer;
@@ -67,7 +71,9 @@ public sealed class BufferedResamplingSampleProvider : ISampleProvider
     private int fadeIn;                        // position in the fade curve
     private int fadeOutLeft;
     private long clock;                        // output frames since the start
+    private int blockLeft;                     // output frames the device still wants in this block
     private long ranDryAt = long.MinValue;
+    private long late;                         // output frames from there until the input went on
     private long lastJitterUnderrun = long.MinValue / 2;
     private int windowMin = int.MaxValue;
     private int windowFrames;
@@ -133,13 +139,35 @@ public sealed class BufferedResamplingSampleProvider : ISampleProvider
 
     private int Available() => buffer.BufferedBytes / buffer.WaveFormat.BlockAlign;
 
+    /// <summary>
+    /// Says that the output device now wants this many frames, which will arrive
+    /// here as several reads. The first block after the output opens can be five
+    /// times as long as the others: whether there is enough to start playing is
+    /// decided by what is left of the block, not by the size of one read.
+    /// Without this call every read counts as a block. Same thread as Read.
+    /// </summary>
+    public void BeginBlock(int frames)
+    {
+        blockLeft = frames;
+        SetSlide(frames);
+    }
+
+    private void SetSlide(int frames) =>
+        slide = (int)(Math.Clamp((double)frames / outputRate, MinSlideMs / 1000, 0.02) * inputRate);
+
     public int Read(float[] output, int offset, int count)
     {
         int frames = count / channels;
-        slide = (int)(Math.Min((double)frames / outputRate, 0.02) * inputRate);
+        if (blockLeft < frames)
+        {
+            // Not announced, or a stage in between reads in steps of its own.
+            if (blockLeft == 0) SetSlide(frames);
+            blockLeft = frames;
+        }
+        if (!playing && late == 0 && ranDryAt != long.MinValue && Available() > 0) late = clock - ranDryAt;
         var rest = output.AsSpan(offset, count);
         if (fadeOutLeft > 0) rest = rest[FadeOut(rest)..];
-        if (!playing && rest.Length >= channels) playing = TryStart(rest.Length / channels);
+        if (!playing && rest.Length >= channels) playing = TryStart(blockLeft - (count - rest.Length) / channels);
         if (playing)
         {
             rest = rest[Play(rest)..];
@@ -148,6 +176,7 @@ public sealed class BufferedResamplingSampleProvider : ISampleProvider
                 Underruns++;
                 playing = false;
                 ranDryAt = clock;
+                late = 0;
                 fadeOutLeft = fadeCurve.Length;
                 rest = rest[FadeOut(rest)..];
             }
@@ -158,10 +187,11 @@ public sealed class BufferedResamplingSampleProvider : ISampleProvider
         }
         rest.Clear();
         clock += frames;
+        blockLeft -= frames;
         return count;
     }
 
-    /// <summary>Starts playing when the read about to happen leaves enough in the buffer.</summary>
+    /// <summary>Starts playing when the block about to be read leaves enough in the buffer.</summary>
     private bool TryStart(int frames)
     {
         // Counted without the resampler's state, which is reset only when it starts.
@@ -177,7 +207,7 @@ public sealed class BufferedResamplingSampleProvider : ISampleProvider
         if (ranDryAt != long.MinValue && clock - ranDryAt < (long)StallMs * outputRate / 1000)
         {
             if (clock - lastJitterUnderrun < (long)RepeatSeconds * outputRate)
-                target = Math.Min(maxTarget, target + InputFrames(TargetStepMs));
+                target = Math.Min(maxTarget, target + (int)(late * inputRate / outputRate) + InputFrames(TargetSpareMs));
             lastJitterUnderrun = clock;
         }
         return true;

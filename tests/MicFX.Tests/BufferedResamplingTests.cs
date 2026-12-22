@@ -230,6 +230,77 @@ public class BufferedResamplingTests
         Assert.Equal(0, underrunsLate);
     }
 
+    /// <summary>Two gaps are enough to know that this computer has such delays, even when they are rare.</summary>
+    [Fact]
+    public void RareLateChunks_StopLeavingGaps()
+    {
+        var d = new Devices(15, 0) { JitterMs = 1 };
+        d.Run(1);
+        for (int minute = 0; minute < 6; minute++)
+        {
+            d.MicStalled = true;
+            d.Run(0.035);
+            d.MicStalled = false;
+            d.Run(70);
+        }
+        Assert.InRange(d.Provider.Underruns, 1, 2);
+    }
+
+    /// <summary>
+    /// WasapiOut asks for its whole buffer, five blocks, before it starts, and
+    /// the stages in between fetch it in pieces. Playing must not start in the
+    /// middle of that with too little left for the rest.
+    /// </summary>
+    [Theory]
+    [InlineData(60, 480)]
+    [InlineData(150, 480)]
+    [InlineData(60, 256)]
+    [InlineData(150, 256)]
+    [InlineData(40, 256)]
+    public void Start_HasNoGap_WhenTheBlockIsReadInPieces(int recordedMs, int piece)
+    {
+        var buffer = new BufferedWaveProvider(WaveFormat.CreateIeeeFloatWaveFormat(OutputRate, 1));
+        var microphone = new BufferedResamplingSampleProvider(buffer, OutputRate, 15);
+        var output = new RealtimeThreadSampleProvider(new InPieces(microphone, piece), microphone);
+        var chunk = new byte[OutputRate / 100 * 4];
+        for (int i = 0; i < chunk.Length; i += 4) BitConverter.TryWriteBytes(chunk.AsSpan(i), 0.5f);
+
+        for (int ms = 0; ms < recordedMs; ms += 10) buffer.AddSamples(chunk, 0, chunk.Length);
+        var played = new float[OutputRate];
+        int at = output.Read(played, 0, OutputRate / 20);
+        while (at < played.Length)
+        {
+            buffer.AddSamples(chunk, 0, chunk.Length);
+            at += output.Read(played, at, OutputRate / 100);
+        }
+
+        Assert.Equal(0, microphone.Underruns);
+        int start = Array.FindIndex(played, v => v != 0);
+        Assert.InRange(start, 0, OutputRate / 10);
+        Assert.DoesNotContain(0f, played[start..]);
+    }
+
+    /// <summary>Like the noise suppression: reads in steps of its own and keeps the rest.</summary>
+    private sealed class InPieces : ISampleProvider
+    {
+        private readonly ISampleProvider source;
+        private readonly float[] piece;
+        private int left;
+
+        public InPieces(ISampleProvider source, int size) => (this.source, piece) = (source, new float[size]);
+        public WaveFormat WaveFormat => source.WaveFormat;
+
+        public int Read(float[] buffer, int offset, int count)
+        {
+            for (int i = 0; i < count; i++, left--)
+            {
+                if (left == 0) left = source.Read(piece, 0, piece.Length);
+                buffer[offset + i] = piece[^left];
+            }
+            return count;
+        }
+    }
+
     [Fact]
     public void UnpluggedMicrophone_IsSilence_AndComesBack()
     {

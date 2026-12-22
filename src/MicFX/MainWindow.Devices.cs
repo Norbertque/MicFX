@@ -303,6 +303,7 @@ public partial class MainWindow
         {
             EvaluateAutoSwitch();
             EnsureMonitor();
+            RefreshRunningStatus(); // the mic's buffer grows when it has gaps
         };
         autoSwitchTimer.Start();
         UpdateProbe();

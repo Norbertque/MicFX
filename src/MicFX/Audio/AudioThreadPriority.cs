@@ -36,18 +36,28 @@ public static class AudioThreadPriority
     }
 }
 
-/// <summary>Pass-through that promotes whichever thread pulls audio through it.</summary>
+/// <summary>
+/// Last in the chain, where the output device asks for its next block: promotes
+/// the thread that does, and tells the microphone's buffer how large the block
+/// is, before the stages in between split it up.
+/// </summary>
 public sealed class RealtimeThreadSampleProvider : ISampleProvider
 {
     private readonly ISampleProvider source;
+    private readonly BufferedResamplingSampleProvider? microphone;
 
-    public RealtimeThreadSampleProvider(ISampleProvider source) => this.source = source;
+    public RealtimeThreadSampleProvider(ISampleProvider source, BufferedResamplingSampleProvider? microphone = null)
+    {
+        this.source = source;
+        this.microphone = microphone;
+    }
 
     public WaveFormat WaveFormat => source.WaveFormat;
 
     public int Read(float[] buffer, int offset, int count)
     {
         AudioThreadPriority.Promote();
+        microphone?.BeginBlock(count / source.WaveFormat.Channels);
         return source.Read(buffer, offset, count);
     }
 }

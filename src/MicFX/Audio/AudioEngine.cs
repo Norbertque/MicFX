@@ -272,7 +272,7 @@ public class AudioEngine : IDisposable
         };
         output = mainOut;
         // The output thread runs the whole effect chain: give it real-time priority.
-        output.Init(new SampleToWaveProvider(new RealtimeThreadSampleProvider(outputMeter)));
+        output.Init(new SampleToWaveProvider(new RealtimeThreadSampleProvider(outputMeter, micReader)));
 
         output.Play();
         IsRunning = true;
