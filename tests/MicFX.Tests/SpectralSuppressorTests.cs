@@ -70,6 +70,20 @@ public class SpectralSuppressorTests
         Assert.True(cut < -15, $"{cut:F1} dB");
     }
 
+    /// <summary>
+    /// A microphone that was muted comes back with a voice: its first frames are
+    /// not the noise. They used to be cut by the full 18 dB.
+    /// </summary>
+    [Fact]
+    public void SpeechRightAfterZeros_IsKept()
+    {
+        var voice = new float[Rate].Concat(SyntheticVoice.AtPeak(SyntheticVoice.Sentences(2), -12)).ToArray();
+        var y = Suppress(voice);
+        int start = Array.FindIndex(voice, v => MathF.Abs(v) > 0.01f);
+        Assert.InRange(KeptDb(y, voice, start, Rate / 10), -1, 0.5);
+        Assert.InRange(KeptDb(y, voice, start, Rate), -1, 0.5);
+    }
+
     /// <summary>Zeros in between (a headset that mutes itself in pauses) do not make it forget the noise.</summary>
     [Fact]
     public void ZerosInBetween_KeepTheNoiseEstimate()

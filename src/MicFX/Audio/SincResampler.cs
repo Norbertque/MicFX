@@ -120,7 +120,11 @@ public sealed class SincResampler
         return Math.Max(0, (int)last + LookaheadFrames + 2 - filled);
     }
 
-    /// <summary>Appends interleaved input, at most <see cref="MaxWrite"/> frames.</summary>
+    /// <summary>
+    /// Appends interleaved input, at most <see cref="MaxWrite"/> frames. Samples
+    /// that are not a number, or 60 dB over full scale, become silence: one NaN
+    /// from a driver or a file would stay in every filter after this one.
+    /// </summary>
     public void Write(ReadOnlySpan<float> interleaved)
     {
         int frames = interleaved.Length / channels;
@@ -128,9 +132,11 @@ public sealed class SincResampler
         for (int c = 0; c < channels; c++)
         {
             var to = history[c].AsSpan(filled, frames);
-            if (channels == 1) interleaved.Slice(0, frames).CopyTo(to);
-            else
-                for (int i = 0; i < to.Length; i++) to[i] = interleaved[i * channels + c];
+            for (int i = 0; i < to.Length; i++)
+            {
+                float v = interleaved[i * channels + c];
+                to[i] = MathF.Abs(v) < 1000f ? v : 0f; // false for NaN
+            }
         }
         filled += frames;
     }

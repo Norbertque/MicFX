@@ -156,6 +156,21 @@ public class SincResamplerTests
         Assert.Equal(x, TestSignals.ReadAll(new SincResamplingSampleProvider(new Source(x, 48000), 48000), 48000));
     }
 
+    /// <summary>One NaN from a driver would stay in every filter after the converter.</summary>
+    [Theory]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    [InlineData(-1e30f)]
+    public void BadSample_BecomesSilence(float bad)
+    {
+        var x = Tone(44100, 440, 4410);
+        var y = TestSignals.ReadAll(new SincResamplingSampleProvider(new Source(x, 44100), 48000), 4800);
+        x[1000] = bad;
+        var z = TestSignals.ReadAll(new SincResamplingSampleProvider(new Source(x, 44100), 48000), 4800);
+        for (int i = 0; i < z.Length; i++)
+            Assert.True(Math.Abs(z[i] - y[i]) <= (Math.Abs(i - 1088) < 100 ? 1.5f : 0f), $"{z[i]} instead of {y[i]} at {i}");
+    }
+
     /// <summary>
     /// The ratio may be steered while it runs: the pitch follows, the waveform
     /// stays continuous. For a sine of frequency w, y[n+1] - 2 cos(w) y[n] + y[n-1]

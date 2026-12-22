@@ -53,6 +53,14 @@ public class NoiseSuppressionSampleProvider : ISampleProvider
     // takes 8 quiet frames (~40 ms) until there is a pause, so the dips between
     // syllables are none.
     private const int WarmupFrames = 16;
+
+    // A microphone that sent only zeros for this long (muted, or with a gate of
+    // its own) is taken to come back with a voice. Its first frames are then no
+    // measure of the noise. Half a second later the lowest level says more: that
+    // of steady noise is 3 to 6 dB below its mean.
+    private const int MutedFrames = 94;              // 0.5 s
+    private const int OnsetFrames = 10;
+    private const float MinimumToMean = 2f;
     private const int FirstBin = 1, LastBin = 106;   // 94 Hz to 9.9 kHz
     private const float SpeechThreshold = 1.0f;
     private const float ClearSpeechThreshold = 1.6f;
@@ -86,6 +94,8 @@ public class NoiseSuppressionSampleProvider : ISampleProvider
         public readonly float[] Smoothed = new float[Bins];
         public readonly float[] BlockMinimum = new float[Bins];
         public readonly float[][] Minima = new float[MinimumBlocks][];
+        public int SilentFrames;  // of digital silence before the first sound
+        public bool NoiseUnknown; // so far everything passes
         public int Frames;        // seen since the start, up to the end of the warm-up
         public int SpeechFrames;  // in a row
         public int Hang;
@@ -106,7 +116,8 @@ public class NoiseSuppressionSampleProvider : ISampleProvider
             Array.Clear(PreviousSpeech);
             Array.Fill(BlockMinimum, float.MaxValue);
             foreach (var m in Minima) Array.Fill(m, float.MaxValue);
-            Frames = SpeechFrames = Hang = BlockFrames = BlockIndex = 0;
+            NoiseUnknown = false;
+            SilentFrames = Frames = SpeechFrames = Hang = BlockFrames = BlockIndex = 0;
         }
     }
 
@@ -263,6 +274,7 @@ public class NoiseSuppressionSampleProvider : ISampleProvider
             // nothing about the noise and leaves nothing to suppress. Neither
             // does a frame with a NaN in it, which would stay in the estimate.
             Array.Clear(s.PreviousSpeech);
+            if (s.Frames == 0) s.SilentFrames++;
             return;
         }
 
@@ -300,6 +312,12 @@ public class NoiseSuppressionSampleProvider : ISampleProvider
     private bool UpdateNoise(ChannelState s)
     {
         var noise = s.Noise;
+        if (s.Frames == 0 && s.SilentFrames >= MutedFrames)
+        {
+            s.Frames = WarmupFrames;
+            s.NoiseUnknown = true;
+            power.CopyTo(s.Smoothed, 0);
+        }
         if (s.Frames < WarmupFrames)
         {
             s.Frames++;
@@ -355,7 +373,8 @@ public class NoiseSuppressionSampleProvider : ISampleProvider
         for (int b = 0; b < Bins; b++)
         {
             s.Smoothed[b] = MinimumSmoothing * s.Smoothed[b] + (1f - MinimumSmoothing) * power[b];
-            s.BlockMinimum[b] = MathF.Min(s.BlockMinimum[b], s.Smoothed[b]);
+            // The onset after a silence is lower than what follows and no measure.
+            if (!s.NoiseUnknown || s.BlockFrames >= OnsetFrames) s.BlockMinimum[b] = MathF.Min(s.BlockMinimum[b], s.Smoothed[b]);
         }
         if (++s.BlockFrames < MinimumBlockFrames) return;
 
@@ -367,7 +386,9 @@ public class NoiseSuppressionSampleProvider : ISampleProvider
         {
             float lowest = float.MaxValue;
             foreach (var m in s.Minima) lowest = MathF.Min(lowest, m[b]);
-            if (lowest < float.MaxValue && lowest > NewNoiseRatio * s.Noise[b]) s.Noise[b] = lowest;
+            if (s.NoiseUnknown) s.Noise[b] = MinimumToMean * lowest;
+            else if (lowest < float.MaxValue && lowest > NewNoiseRatio * s.Noise[b]) s.Noise[b] = lowest;
         }
+        s.NoiseUnknown = false;
     }
 }
