@@ -71,6 +71,24 @@ public sealed class AiVoiceHostOptions
     public HttpMessageHandler? Http { get; init; }
 }
 
+/// <summary>What the code that decides when to load needs from the host; tests can use a fake one.</summary>
+public interface IAiVoiceHost
+{
+    event Action? Changed;
+    AiVoiceState State { get; }
+    string Status { get; }
+    VoiceStream? Stream { get; }
+    string? Fault { get; }
+    float Pitch { get; set; }
+    float IndexRate { get; set; }
+    string? GpuProblem();
+    IReadOnlyList<FileSet> MissingFiles(AiBackend backend);
+    Task InstallAsync(IEnumerable<FileSet> sets, IProgress<DownloadProgress>? progress, CancellationToken cancel);
+    Task<bool> LoadAsync(string modelPath, AiBackend backend, AiVoiceDelay delay, string? note = null,
+        AiVoiceQuality quality = AiVoiceQuality.Standard, string? indexPath = null);
+    Task UnloadAsync();
+}
+
 /// <summary>
 /// Owns the AI voice outside the audio graph, so it survives the engine
 /// restarting on device changes: downloads, the three model sessions, the
@@ -78,7 +96,7 @@ public sealed class AiVoiceHostOptions
 /// CPU when CUDA cannot start, and disposes models only after the worker has
 /// stopped using them. <see cref="Changed"/> is raised on any thread.
 /// </summary>
-public sealed class AiVoiceHost : IDisposable
+public sealed class AiVoiceHost : IAiVoiceHost, IDisposable
 {
     private const int WarmUpBlocks = 3;
 
@@ -114,13 +132,18 @@ public sealed class AiVoiceHost : IDisposable
     /// <summary>The stream to play through while running, else null.</summary>
     public VoiceStream? Stream => current?.Stream;
 
+    /// <summary>
+    /// Why the model stopped while running, in one line, or null. The stream is silent
+    /// from then on; only loading again brings the voice back.
+    /// </summary>
+    public string? Fault => current?.Stream.Fault is { } fault ? FirstLine(fault) : null;
+
     /// <summary>Where the models run now (may be the CPU after a GPU failure).</summary>
     public AiBackend? Backend => current?.Backend;
 
     /// <summary>Delay of the running stream in ms (0 when not running).</summary>
     public int DelayMs => current == null ? 0 : current.Stream.Timing.Delay / 48;
 
-    /// <summary>Pitch shift in semitones; applies at once while running.</summary>
     /// <summary>RVC's index rate (0..1); applies at once while running.</summary>
     public float IndexRate
     {
@@ -150,6 +173,7 @@ public sealed class AiVoiceHost : IDisposable
         return all.Length == 1 ? all[0] : null;
     }
 
+    /// <summary>Pitch shift in semitones; applies at once while running.</summary>
     public float Pitch
     {
         get => pitch;
@@ -159,6 +183,9 @@ public sealed class AiVoiceHost : IDisposable
             if (current != null) current.Pipeline.Transpose = value;
         }
     }
+
+    /// <summary>Why this PC cannot run the voice on an NVIDIA GPU, in words for the user, or null when it can.</summary>
+    public string? GpuProblem() => OrtNative.CheckDriver();
 
     /// <summary>File sets that must be downloaded before the voice can run on <paramref name="backend"/>.</summary>
     public IReadOnlyList<FileSet> MissingFiles(AiBackend backend)
@@ -201,14 +228,30 @@ public sealed class AiVoiceHost : IDisposable
         {
             await UnloadCoreAsync().ConfigureAwait(false);
             SetState(AiVoiceState.Loading, $"Loading {Path.GetFileNameWithoutExtension(modelPath)}...");
-            var loaded = await Task.Run(() => Load(modelPath, backend, delay, quality, indexPath)).ConfigureAwait(false);
+            var loaded = await Task.Run(() =>
+            {
+                try
+                {
+                    return Load(modelPath, backend, delay, quality, indexPath);
+                }
+                catch (Exception ex) // out of memory, mostly: never leave the state at "Loading"
+                {
+                    Log.Write($"Loading failed: {ex}");
+                    return (null, FirstLine(ex.Message));
+                }
+            }).ConfigureAwait(false);
             current = loaded.Value;
             if (current == null)
             {
                 SetState(AiVoiceState.Failed, loaded.Note);
                 return false;
             }
-            current.Stream.StartWorker();
+            // The sliders may have moved after the pipeline read them.
+            current.Pipeline.Transpose = pitch;
+            current.Pipeline.IndexRate = indexRate;
+            var stream = current.Stream;
+            stream.Faulted += () => OnStreamFaulted(stream);
+            stream.StartWorker();
             loggedMisses = 0;
             statsTimer.Change(10_000, 10_000);
             if (note != null) Log.Write(note);
@@ -341,6 +384,13 @@ public sealed class AiVoiceHost : IDisposable
             Log.Write($"Could not start on {backend}: {ex.GetType().Name}: {ex.Message}");
             return (null, FirstLine(ex.Message), !modelProblem, "");
         }
+    }
+
+    private void OnStreamFaulted(VoiceStream stream)
+    {
+        if (current?.Stream != stream) return; // being unloaded: stopping a running call makes it throw
+        Log.Write($"The model stopped: {stream.Fault}");
+        Changed?.Invoke();
     }
 
     /// <summary>Stops streaming and frees the models (and GPU memory).</summary>

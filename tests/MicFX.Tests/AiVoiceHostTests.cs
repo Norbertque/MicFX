@@ -1,6 +1,8 @@
 using System.Net;
+using System.Reflection;
 using System.Security.Cryptography;
 using MicFX.AiVoice;
+using MicFX.Audio;
 using Xunit;
 
 namespace MicFX.Tests;
@@ -132,6 +134,56 @@ public class AiVoiceHostTests : IDisposable
         using var host = Host();
         Assert.False(await host.LoadAsync(Path.Combine(Fixtures, "gen-micfx.onnx"), AiBackend.Cpu, AiVoiceDelay.Normal));
         Assert.Contains("not downloaded", host.Status);
+    }
+
+    [Fact]
+    public async Task ModelThatFailsWhileRunning_IsReported_AndLoadingAgainBringsItBack()
+    {
+        using var host = Host();
+        await host.InstallAsync(host.MissingFiles(AiBackend.Cpu), null, CancellationToken.None);
+        string model = Path.Combine(Fixtures, "gen-micfx.onnx");
+        Assert.True(await host.LoadAsync(model, AiBackend.Cpu, AiVoiceDelay.Normal));
+        Assert.Null(host.Fault);
+        var reported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Changed += () => { if (host.Fault != null) reported.TrySetResult(); };
+
+        BreakModel(host);
+        var failed = host.Stream!;
+        await SpeakUntil(failed, () => reported.Task.IsCompleted);
+        Assert.NotNull(host.Fault);
+        Assert.DoesNotContain('\n', host.Fault);
+        Assert.Contains("The model stopped", File.ReadAllText(host.Log.Path!));
+
+        Assert.True(await host.LoadAsync(model, AiBackend.Cpu, AiVoiceDelay.Normal));
+        Assert.Null(host.Fault);
+        Assert.NotSame(failed, host.Stream);
+        await SpeakUntil(host.Stream!, () => host.Stream!.LastComputeMs > 0);
+        Assert.Null(host.Fault);
+        await host.UnloadAsync();
+        Assert.Null(host.Fault);
+    }
+
+    /// <summary>Makes ONNX Runtime itself refuse the next call.</summary>
+    private static void BreakModel(AiVoiceHost host)
+    {
+        object loaded = typeof(AiVoiceHost).GetField("current", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(host)!;
+        ((OnnxVoiceGenerator)loaded.GetType().GetProperty("Generator")!.GetValue(loaded)!).Cancel();
+    }
+
+    /// <summary>Plays noise into the stream, about as fast as a mic would, until the condition holds.</summary>
+    private static async Task SpeakUntil(VoiceStream stream, Func<bool> done)
+    {
+        var rng = new Random(1);
+        var input = new float[480];
+        var output = new float[480];
+        stream.BeginGeneration();
+        for (int k = 0; k < 2000 && !done(); k++)
+        {
+            for (int i = 0; i < input.Length; i++) input[i] = 0.3f * (float)(rng.NextDouble() * 2 - 1);
+            stream.Process(input, output);
+            await Task.Delay(5);
+        }
+        Assert.True(done());
     }
 
     [Fact]
