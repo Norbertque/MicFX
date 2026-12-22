@@ -209,6 +209,7 @@ public partial class MainWindow
         EqGainsDb = eqSliders.Select(s => (float)s.Value).ToArray(),
         AiVoiceEnabled = chkAiVoice.IsChecked == true,
         AiVoiceModelPath = settings.AiVoiceModelPath,
+        AiVoiceIndexPath = settings.AiVoiceIndexPath ?? "",
         AiVoicePitch = (float)sliderAiVoicePitch.Value,
         AiVoiceIndexRate = (float)sliderAiVoiceIndex.Value,
     };
@@ -231,8 +232,8 @@ public partial class MainWindow
         var profileGains = MapGainsToBands(p.EqGainsDb, eqFrequencies);
         for (int i = 0; i < eqSliders.Count && i < profileGains.Length; i++)
             eqSliders[i].Value = profileGains[i];
-        ApplyProfileAiVoice(p);
         txtStatus.Text = $"Profile \"{p.Name}\" applied.";
+        ApplyProfileAiVoice(p); // last: what it reports matters more than "applied"
     }
 
     private void Profile_Changed(object sender, SelectionChangedEventArgs e)

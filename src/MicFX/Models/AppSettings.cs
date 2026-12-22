@@ -41,6 +41,12 @@ public class Profile
     public bool? AiVoiceEnabled { get; set; }
     /// <summary>Voice model (.onnx) the profile uses; null keeps whatever is loaded.</summary>
     public string? AiVoiceModelPath { get; set; }
+    /// <summary>
+    /// The model's .index file when it was chosen by hand, "" to find it next to the model.
+    /// Null (profiles saved before this was stored) keeps the current one, unless the
+    /// profile changes the model: another voice's index must not be used.
+    /// </summary>
+    public string? AiVoiceIndexPath { get; set; }
     public float? AiVoicePitch { get; set; }
     public float? AiVoiceIndexRate { get; set; }
 }

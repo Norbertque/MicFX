@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using MicFX.AiVoice;
 using MicFX.Audio;
+using MicFX.Models;
 using Xunit;
 
 namespace MicFX.Tests;
@@ -168,6 +169,127 @@ public class AiVoiceHostTests : IDisposable
     {
         object loaded = typeof(AiVoiceHost).GetField("current", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(host)!;
         ((OnnxVoiceGenerator)loaded.GetType().GetProperty("Generator")!.GetValue(loaded)!).Cancel();
+    }
+
+    /// <summary>
+    /// The window's part and the UI thread, without WPF: posted work waits in a queue
+    /// until the test runs it, and the audio stage is read in between.
+    /// </summary>
+    private sealed class Desk : SynchronizationContext, IAiVoiceWindow
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<Action> queue = new();
+        private readonly AppSettings settings;
+        private readonly Random rng = new(1);
+        private readonly float[] mic = new float[480];
+        private readonly float[] sent = new float[480];
+        public readonly AiVoiceSampleProvider Stage;
+        public readonly List<string> Notified = new();
+        public bool ConvertedVoiceHeard;
+
+        public Desk(AppSettings settings)
+        {
+            this.settings = settings;
+            Stage = new AiVoiceSampleProvider(new MicSource(this));
+        }
+
+        private sealed class MicSource(Desk desk) : NAudio.Wave.ISampleProvider
+        {
+            public NAudio.Wave.WaveFormat WaveFormat { get; } = NAudio.Wave.WaveFormat.CreateIeeeFloatWaveFormat(48000, 1);
+            public int Read(float[] buffer, int offset, int count)
+            {
+                Array.Copy(desk.mic, 0, buffer, offset, count);
+                return count;
+            }
+        }
+
+        public override void Post(SendOrPostCallback d, object? state) => queue.Enqueue(() => d(state));
+        public void Post(Action action) => queue.Enqueue(action);
+        public void Play(bool on, VoiceStream? stream) { Stage.Stream = stream; Stage.Enabled = on; }
+        public bool ChooseModel() => throw new InvalidOperationException("asked for a model");
+        public AiDownloadAnswer ConfirmDownloads(IReadOnlyList<FileSet> missing) => AiDownloadAnswer.Everything;
+        public void Notify(string problem) => Notified.Add(problem);
+        public void Refresh() { }
+
+        /// <summary>Speaks into the mic until the condition holds. While the setting is on, none of it may come out unconverted.</summary>
+        public void SpeakUntil(Func<bool> done)
+        {
+            ConvertedVoiceHeard = false;
+            var before = Current;
+            SetSynchronizationContext(this);
+            try
+            {
+                for (int k = 0; k < 4000 && !done(); k++)
+                {
+                    while (queue.TryDequeue(out var action)) action();
+                    for (int i = 0; i < mic.Length; i++) mic[i] = 0.3f * (float)(rng.NextDouble() * 2 - 1);
+                    Stage.Read(sent, 0, sent.Length);
+                    double through = 0, energy = 0, power = 0;
+                    for (int i = 0; i < mic.Length; i++)
+                    {
+                        through += sent[i] * mic[i];
+                        energy += mic[i] * mic[i];
+                        power += sent[i] * sent[i];
+                    }
+                    ConvertedVoiceHeard = power > 0;
+                    if (settings.AiVoiceEnabled)
+                        Assert.True(power == 0 || Math.Abs(through) / Math.Sqrt(energy * power) < 0.5, "the real voice went out");
+                    Thread.Sleep(3);
+                }
+            }
+            finally
+            {
+                SetSynchronizationContext(before);
+            }
+            Assert.True(done());
+        }
+    }
+
+    [Fact]
+    public void WithTheRealHostAndAudioStage_TheRealVoiceNeverGoesOut_WhateverFails()
+    {
+        using var host = Host();
+        var settings = new AppSettings { AiVoiceEnabled = true, AiVoiceBackend = "Cpu", AiVoiceModelPath = Path.Combine(Fixtures, "gen-micfx.onnx") };
+        var desk = new Desk(settings);
+        var voice = new AiVoiceController(settings, desk, () => host);
+
+        // Start-up without the downloads; the engine runs a moment before the window gets to the AI voice.
+        voice.BeforeEngineStart();
+        int reads = 0;
+        desk.SpeakUntil(() => ++reads > 10);
+        desk.Post(() => _ = voice.ResumeAsync());
+        desk.SpeakUntil(() => voice.Problem != null);
+        Assert.Contains("not downloaded", Assert.Single(desk.Notified));
+
+        // Off and on: downloads, loads, speaks.
+        desk.Post(() => { voice.SwitchOff(); _ = voice.SwitchOnAsync(); });
+        desk.SpeakUntil(() => desk.ConvertedVoiceHeard);
+        Assert.Null(voice.Problem);
+
+        // The model fails: reloaded on its own.
+        var failed = host.Stream;
+        BreakModel(host);
+        desk.SpeakUntil(() => host.Stream != null && host.Stream != failed && desk.ConvertedVoiceHeard);
+        Assert.Equal(2, desk.Notified.Count);
+        Assert.Contains("loaded again", desk.Notified[1]);
+
+        // Again right after: muted, with the reason.
+        BreakModel(host);
+        desk.SpeakUntil(() => voice.Problem != null && host.State == AiVoiceState.Off);
+        Assert.Contains("stopped again", voice.Problem);
+
+        // Off and on, and a change while that loads.
+        desk.Post(() =>
+        {
+            voice.SwitchOff();
+            _ = voice.SwitchOnAsync();
+            settings.AiVoiceDelay = "Safe";
+            _ = voice.ChangedAsync();
+        });
+        desk.SpeakUntil(() => desk.ConvertedVoiceHeard);
+        Assert.Equal(AiVoiceDelays.Ms(AiVoiceDelay.Safe), host.DelayMs);
+
+        desk.Post(voice.SwitchOff);
+        desk.SpeakUntil(() => !settings.AiVoiceEnabled);
     }
 
     /// <summary>Plays noise into the stream, about as fast as a mic would, until the condition holds.</summary>

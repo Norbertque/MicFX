@@ -30,6 +30,7 @@ public class SettingsTests
         Assert.Null(s.Profiles[0].AiVoiceEnabled);
         Assert.Null(s.Profiles[0].AiVoicePitch);
         Assert.Null(s.Profiles[0].AiVoiceModelPath);
+        Assert.Null(s.Profiles[0].AiVoiceIndexPath);
         Assert.Equal(1.2f, s.MicGain);
         Assert.Equal("#3FB8AF", s.AccentColor);
         Assert.Equal(AppSettings.DefaultAccentColor, new AppSettings().AccentColor);
@@ -39,7 +40,8 @@ public class SettingsTests
     public void AiVoiceSettings_RoundTrip()
     {
         var s = new AppSettings { AiVoiceEnabled = true, AiVoiceModelPath = @"C:\voices\me.onnx", AiVoicePitch = -3, AiVoiceBackend = "Cpu", AiVoiceDelay = "Safe" };
-        s.Profiles.Add(new Profile { Name = "Robot", AiVoiceEnabled = true, AiVoicePitch = 12 });
+        s.Profiles.Add(new Profile { Name = "Robot", AiVoiceEnabled = true, AiVoicePitch = 12, AiVoiceIndexPath = @"C:\voices\robot.index" });
+        s.Profiles.Add(new Profile { Name = "Me", AiVoiceEnabled = true, AiVoiceIndexPath = "" });
         var back = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(s))!;
         Assert.True(back.AiVoiceEnabled);
         Assert.Equal(@"C:\voices\me.onnx", back.AiVoiceModelPath);
@@ -47,5 +49,7 @@ public class SettingsTests
         Assert.Equal("Cpu", back.AiVoiceBackend);
         Assert.Equal("Safe", back.AiVoiceDelay);
         Assert.Equal(12f, back.Profiles[0].AiVoicePitch);
+        Assert.Equal(@"C:\voices\robot.index", back.Profiles[0].AiVoiceIndexPath);
+        Assert.Equal("", back.Profiles[1].AiVoiceIndexPath); // not null: that means an older profile
     }
 }

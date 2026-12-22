@@ -71,7 +71,7 @@ public sealed class AiVoiceHostOptions
     public HttpMessageHandler? Http { get; init; }
 }
 
-/// <summary>What the code that decides when to load needs from the host; tests can use a fake one.</summary>
+/// <summary>What <see cref="AiVoiceController"/> needs from the host; the tests drive it with a fake one.</summary>
 public interface IAiVoiceHost
 {
     event Action? Changed;
