@@ -5,10 +5,10 @@ namespace MicFX.Audio;
 /// <summary>The noise suppression models to choose from.</summary>
 public enum AiDenoiseEngine
 {
-    /// <summary>DeepFilterNet3: the better voice, 30 ms of delay.</summary>
+    /// <summary>DeepFilterNet3, with RNNoise as a second opinion: the better voice, 30 ms of delay.</summary>
     DeepFilterNet,
 
-    /// <summary>RNNoise v0.2: a third of the processor time, 20 ms of delay.</summary>
+    /// <summary>RNNoise v0.2: a quarter of the processor time, 20 ms of delay.</summary>
     RnNoise,
 }
 
@@ -140,10 +140,27 @@ public sealed class AiDenoiseSampleProvider : ISampleProvider, IDisposable
     }
 
     /// <summary>
-    /// Voice gate settings.
+    /// A model with its voice gate settings. They were measured on 8 people
+    /// reading (EARS) at 10 and 20 dB above six recorded noises (fan, vacuum
+    /// cleaner, washing machine, two keyboards, mouse), with noise alone before
+    /// and after, and on the noises by themselves from -70 to -30 dBFS. Speech is
+    /// every frame within 25 dB of the loud ones; the hold is 200 ms.
+    /// <code>
+    ///                          open  close  speech kept   open during noise
+    ///                                       10 dB  20 dB  around speech  alone
+    /// DeepFilterNet            0.4   0.2    99.3%  99.7%      0.5%       0.0%
+    ///   without RNNoise's say  0.4   0.2    99.3%  99.8%      2.0%       0.0%
+    ///   0.5 to open            0.5   0.2    98.8%  99.7%      0.5%       0.0%
+    /// RNNoise                  0.95  0.5    99.5%  99.8%      3.9%       2.5%
+    ///   as in 1.13             0.6   0.6    99.7%  99.9%      7.9%       6.8%
+    /// </code>
+    /// With DeepFilterNet only single clicks of a mouse or a keyboard still open
+    /// it, for the length of the hold. RNNoise takes the vacuum cleaner and hard
+    /// key strokes for speech at any threshold; going above 0.95 costs whispers.
+    /// Voices at -60 dBFS keep 99% with both.
     /// </summary>
     private static Lane NewLane(AiDenoiseEngine engine) => engine == AiDenoiseEngine.RnNoise
-        ? new Lane(new RnNoiseDenoiser(), openThreshold: 0.6f, closeThreshold: 0.6f)
+        ? new Lane(new RnNoiseDenoiser(), openThreshold: 0.95f, closeThreshold: 0.5f)
         : new Lane(new DeepFilterNetDenoiser(), openThreshold: 0.4f, closeThreshold: 0.2f);
 
     private static float[] MakeFade()
