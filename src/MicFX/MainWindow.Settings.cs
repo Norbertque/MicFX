@@ -317,6 +317,7 @@ public partial class MainWindow
         if (initializing) return;
         settings.LatencyMode = CurrentLatencyMode();
         engine.SetLatencyMode(settings.LatencyMode);
+        engine.AllowExclusiveCapture();
         RestartIfRunning();
     }
 

@@ -114,8 +114,9 @@ public sealed class CaptureWatchdog
     {
         if (flow.Exclusive && flow.Running >= ExclusiveTrialStart)
         {
+            bool nothing = flow.Bytes == 0 && flow.Running >= OpeningLimit; // a mic that was just reset may need a moment
             bool wrongRate = flow.Running <= ExclusiveTrialEnd && flow.Rate is < 0.5 or > 1.5;
-            if (flow.Bytes == 0 || wrongRate) return CaptureVerdict.RestartShared;
+            if (nothing || wrongRate) return CaptureVerdict.RestartShared;
         }
 
         if (flow.Bytes > 0 && flow.SinceData <= RunningLimit)

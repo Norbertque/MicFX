@@ -165,9 +165,9 @@ public class AppSettings
                 if (settings != null) settings.savedJson = json;
                 return settings;
             }
-            catch (IOException) when (attempt < 4 && File.Exists(path))
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 40 && File.Exists(path))
             {
-                Thread.Sleep(50); // a virus scanner or backup tool has it open for a moment
+                Thread.Sleep(50); // a virus scanner or backup tool has it open: worth waiting 2 s for
             }
             catch
             {

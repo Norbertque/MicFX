@@ -140,12 +140,20 @@ public class CaptureWatchdogTests
     {
         var sim = new Simulation(exclusive: true);
         sim.Run(1, (_, _) => rate);
-        sim.Run(2, (_, _) => sim.Exclusive ? rate : 1);
+        sim.Run(4, (_, _) => sim.Exclusive ? rate : 1);
         sim.Run(600, (_, _) => 1);
         var (at, verdict) = Assert.Single(sim.Events);
         Assert.Equal(CaptureVerdict.RestartShared, verdict);
-        Assert.InRange(at, 1, 2);
+        Assert.InRange(at, 1, rate == 0 ? 4 : 2);
         Assert.False(sim.Exclusive);
+    }
+
+    [Fact]
+    public void ExclusiveStream_KeepsItsModeWhenTheMicTakesAMomentToOpen()
+    {
+        var sim = new Simulation(exclusive: true).Run(60, (_, open) => open < 2.5 ? 0 : 1);
+        Assert.Empty(sim.Events);
+        Assert.True(sim.Exclusive);
     }
 
     [Theory]

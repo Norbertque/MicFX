@@ -48,6 +48,7 @@ public partial class MainWindow
     private string? watchedInputId;
     private DateTime lastCaptureRestart;
     private string silentMicStatus = "";
+    private int lostChecks; // how many times in a row CheckCapture found a stream that has ended
     private static readonly TimeSpan RestartGuard = TimeSpan.FromSeconds(5);
 
     // Monitor recovery: a failed or missing headphone device is retried by
@@ -64,6 +65,18 @@ public partial class MainWindow
         bool wasInitializing = initializing;
         initializing = true;
 
+        try
+        {
+            FillDeviceLists();
+        }
+        finally
+        {
+            initializing = wasInitializing; // a device that vanishes meanwhile can throw
+        }
+    }
+
+    private void FillDeviceLists()
+    {
         var selectedMic = (comboMic.SelectedItem as AudioDeviceInfo)?.Id ?? settings.InputDeviceId;
         var selectedPreferred = (comboMicPreferred.SelectedItem as AudioDeviceInfo)?.Id
                                 ?? settings.PreferredInputDeviceId;
@@ -102,8 +115,6 @@ public partial class MainWindow
 
         if (comboMic.SelectedItem == null) // first run: nothing remembered yet
             SelectById(comboMic, AudioDevices.GetDefaultCaptureDeviceId());
-
-        initializing = wasInitializing;
     }
 
     private static void SelectById(ComboBox combo, string? id)
@@ -228,7 +239,17 @@ public partial class MainWindow
             txtStatus.Text = "Select an output device first.";
             return;
         }
-        if (ResolveInputDevice() is not AudioDeviceInfo mic)
+        AudioDeviceInfo? mic;
+        try
+        {
+            mic = ResolveInputDevice();
+        }
+        catch (Exception ex) // the device list changed while it was read
+        {
+            StartFailed(ex);
+            return;
+        }
+        if (mic == null)
         {
             if (comboMic.SelectedItem is AudioDeviceInfo wanted)
                 WaitForMic($"Waiting for {DeviceName(wanted)}: MicFX starts when it's connected.");
@@ -268,14 +289,19 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            engine.Stop();
-            startError = ex is NotSupportedException ? null : ex.Message;
-            waitingForMic = false;
-            activeInputId = null;
-            btnStartStop.Content = "Start";
-            SetStatusDot("error");
-            txtStatus.Text = "Error: " + ex.Message;
+            StartFailed(ex);
         }
+    }
+
+    private void StartFailed(Exception ex)
+    {
+        engine.Stop();
+        startError = ex is NotSupportedException ? null : ex.Message;
+        waitingForMic = false;
+        activeInputId = null;
+        btnStartStop.Content = "Start";
+        SetStatusDot("error");
+        txtStatus.Text = "Error: " + ex.Message;
     }
 
     private string BuildRunningStatus()
@@ -381,7 +407,7 @@ public partial class MainWindow
             return;
         }
         if (captureWatchdog.GaveUp) captureWatchdog.Reset(); // something changed: worth another try
-        else if (chosen.Id == activeInputId && !engine.CaptureLost)
+        else if (chosen.Id == activeInputId && !engine.CaptureLost && !engine.OutputLost)
         {
             EnsureMonitor(); // e.g. the headphones were just switched on
             return;
@@ -456,20 +482,19 @@ public partial class MainWindow
 
     /// <summary>
     /// The virtual cable stream died (e.g. its format was changed). Restart
-    /// the engine to reopen it, but give up if it keeps failing right away.
+    /// the engine to reopen it; if that fails right away again, keep trying
+    /// with pauses in between.
     /// </summary>
     private void OnOutputFailed(Exception ex)
     {
-        if (!engine.IsRunning) return;
+        if (!engine.IsRunning || !engine.OutputLost) return; // already restarted for another reason
         if (DateTime.UtcNow - lastOutputRestart < RestartGuard)
         {
-            StopEngine();
-            SetStatusDot("error");
-            txtStatus.Text = "Output device keeps failing: " + ex.Message;
+            RetryLater("the output device keeps failing. " + ex.Message);
             return;
         }
         lastOutputRestart = DateTime.UtcNow;
-        StartEngine();
+        StartUnattended();
     }
 
     /// <summary>
@@ -513,7 +538,17 @@ public partial class MainWindow
             StartUnattended();
             return;
         }
-        if (engine.CaptureLost || engine.CaptureFlow is not { } flow) return; // OnCaptureFailed is on its way
+        if (engine.CaptureLost || engine.OutputLost)
+        {
+            // OnCaptureFailed or OnOutputFailed is on its way. If it never gets
+            // there (listing devices can throw while one vanishes), start here.
+            if (++lostChecks < 3) return;
+            lostChecks = 0;
+            StartUnattended();
+            return;
+        }
+        lostChecks = 0;
+        if (engine.CaptureFlow is not { } flow) return;
         switch (captureWatchdog.Check(flow))
         {
             case CaptureVerdict.Restart:
@@ -578,6 +613,7 @@ public partial class MainWindow
             return;
         }
         captureWatchdog.Reset();
+        engine.AllowExclusiveCapture();
         StartEngine();
     }
 

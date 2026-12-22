@@ -93,7 +93,8 @@ public partial class MainWindow : Window
         {
             if (!engine.IsRunning) TryAutoStart();
             ResumeAiVoice();
-            if (Environment.GetCommandLineArgs().Contains("--updated"))
+            // Not over the reason why the mic is muted or could not be opened.
+            if (Environment.GetCommandLineArgs().Contains("--updated") && txtStatus.Text == runningStatus)
                 txtStatus.Text = $"Updated to v{version.Major}.{version.Minor}.{version.Build} ✓";
         }, DispatcherPriority.Background);
 

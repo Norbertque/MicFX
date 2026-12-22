@@ -30,7 +30,8 @@ public class AudioEngine : IDisposable
     private IWaveIn? capture;
     private CaptureMeter? captureMeter;
     private string? captureDeviceId;
-    // Mics whose exclusive stream opened but did not work: shared from then on, until MicFX restarts.
+    // Mics whose exclusive stream opened but did not work: shared from then on,
+    // until the user starts the engine or chooses a latency mode again.
     private readonly HashSet<string> sharedOnly = new();
     private WasapiOut? output;
     private WasapiOut? monitorOutput;
@@ -187,6 +188,9 @@ public class AudioEngine : IDisposable
     /// </summary>
     public event Action<Exception>? OutputFailed;
 
+    /// <summary>The current output stream has ended (see OutputFailed).</summary>
+    public bool OutputLost { get; private set; }
+
     /// <summary>Endpoint the monitor is playing on; null while it is off.</summary>
     public string? MonitorDeviceId { get; private set; }
 
@@ -199,6 +203,7 @@ public class AudioEngine : IDisposable
         Stop();
         CaptureNote = null;
         CaptureLost = false;
+        OutputLost = false;
         if (denoiseEnabled && IsAiDenoise(denoiseMode))
             Task.WaitAny(new[] { aiDenoiseReady }, TimeSpan.FromSeconds(3));
 
@@ -287,8 +292,9 @@ public class AudioEngine : IDisposable
         // been replaced, so only a failure of the live stream gets through.
         mainOut.PlaybackStopped += (_, e) =>
         {
-            if (e.Exception != null && ReferenceEquals(mainOut, output))
-                OutputFailed?.Invoke(e.Exception);
+            if (e.Exception == null || !ReferenceEquals(mainOut, output)) return;
+            OutputLost = true;
+            OutputFailed?.Invoke(e.Exception);
         };
         output = mainOut;
         // The output thread runs the whole effect chain: give it real-time priority.
@@ -369,6 +375,9 @@ public class AudioEngine : IDisposable
     {
         if (captureDeviceId != null) sharedOnly.Add(captureDeviceId);
     }
+
+    /// <summary>The user asks for a new attempt: exclusive mode is tried again on every mic.</summary>
+    public void AllowExclusiveCapture() => sharedOnly.Clear();
 
     private void OnRecordingStopped(object? sender, StoppedEventArgs e)
     {
