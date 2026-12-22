@@ -269,7 +269,7 @@ src/MicFX/
     PeakLimiterSampleProvider.cs lookahead safety limiter
     LoudnessMeter.cs             BS.1770 integrated loudness for clip matching
     NoiseSuppressionSampleProvider.cs  spectral denoiser
-    NoiseGateSampleProvider.cs   envelope-follower gate
+    NoiseGateSampleProvider.cs   gate with hysteresis and hold
     CompressorSampleProvider.cs  compressor with auto make-up
     EqualizerSampleProvider.cs   10-20 band biquad peaking EQ
     SpectrumTapSampleProvider.cs sample window for the spectrum display
