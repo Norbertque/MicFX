@@ -37,10 +37,12 @@ public static class OrtNative
             if (missing != null)
                 throw new DllNotFoundException($"The Microsoft Visual C++ Redistributable (x64) is not installed ({missing} is missing). " +
                                                "Install it from https://aka.ms/vs/17/release/vc_redist.x64.exe and try again.");
+            // Load it first: a missing or broken file is reported here, by name, before
+            // anything is changed, so the next try starts clean. The resolver can only be
+            // set once per process.
+            NativeLibrary.Load(Path.Combine(folder, "onnxruntime.dll"));
             OrtEnv.DisableDllImportResolver = true;
             NativeLibrary.SetDllImportResolver(typeof(OrtEnv).Assembly, Resolve);
-            // Load it now so a broken file is reported here, by name.
-            NativeLibrary.Load(Path.Combine(folder, "onnxruntime.dll"));
             runtimeFolder = folder;
         }
     }
