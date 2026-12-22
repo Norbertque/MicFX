@@ -36,8 +36,9 @@ public class SpectralSuppressorTests
 
     /// <summary>
     /// Sounds that fill only a few bins, 15 dB over white noise. Averaged over
-    /// all bins they hardly show, so 1.13.0 took them for a pause and cut them
-    /// by the full 18 dB.
+    /// all bins they hardly show, so 1.13.0 took the vowels and /m/ for a pause
+    /// and cut them by the full 18 dB. (/s/ is wide enough that it passed there
+    /// too at this level.)
     /// </summary>
     [Theory]
     [MemberData(nameof(WeakSounds))]
