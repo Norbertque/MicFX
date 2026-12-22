@@ -148,7 +148,7 @@ public sealed class AiDenoiseSampleProvider : ISampleProvider, IDisposable
     /// <code>
     ///                          open  close  speech kept   open during noise
     ///                                       10 dB  20 dB  around speech  alone
-    /// DeepFilterNet            0.4   0.2    99.3%  99.7%      0.5%       0.0%
+    /// DeepFilterNet            0.4   0.2    99.3%  99.7%      0.5%       0.2%
     ///   without RNNoise's say  0.4   0.2    99.3%  99.8%      2.0%       0.0%
     ///   0.5 to open            0.5   0.2    98.8%  99.7%      0.5%       0.0%
     /// RNNoise                  0.95  0.5    99.5%  99.8%      3.9%       2.5%

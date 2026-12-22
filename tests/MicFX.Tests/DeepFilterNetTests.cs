@@ -309,6 +309,26 @@ public class DeepFilterNetTests
     }
 
     /// <summary>
+    /// A desk knock at the moment the mic is switched on kept the gain at its
+    /// lowest for 5 s, and a quiet voice after it was gone for as long.
+    /// </summary>
+    [Fact]
+    public void AKnockAtTheStart_IsForgottenWithinASecond()
+    {
+        using var denoiser = new DeepFilterNetDenoiser();
+        var random = new Random(3);
+        float[] x = new float[Frame], y = new float[Frame];
+        for (int n = 0; n < 105; n++)
+        {
+            for (int i = 0; i < Frame; i++)
+                x[i] = n < 5 ? 0.7f * MathF.Sin(2 * MathF.PI * 200 * i / 48000f) : 0.001f * (random.NextSingle() - 0.5f);
+            denoiser.Process(x, y);
+            if (n == 4) Assert.Equal(-12f, denoiser.GainDb, 1);
+        }
+        Assert.InRange(denoiser.GainDb, 20f, 24f);
+    }
+
+    /// <summary>
     /// The gain in front of the model may move while somebody speaks. What the
     /// network gets to see must stay the same once no window covers the change.
     /// </summary>
