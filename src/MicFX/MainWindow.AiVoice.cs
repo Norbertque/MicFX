@@ -210,7 +210,7 @@ public partial class MainWindow : IAiVoiceWindow
         else if (aiNotified.Length > 0 && (!settings.AiVoiceEnabled || running && !behind))
         {
             if (txtStatus.Text == aiNotified)
-                txtStatus.Text = engine.IsRunning ? runningStatus : waitingForMic ? "Waiting for the microphone." : "Stopped";
+                txtStatus.Text = engine.IsRunning ? runningStatus : waitingForMic ? waitingStatus : "Stopped";
             aiNotified = "";
         }
     }

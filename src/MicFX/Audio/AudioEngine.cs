@@ -202,8 +202,6 @@ public class AudioEngine : IDisposable
     {
         Stop();
         CaptureNote = null;
-        CaptureLost = false;
-        OutputLost = false;
         if (denoiseEnabled && IsAiDenoise(denoiseMode))
             Task.WaitAny(new[] { aiDenoiseReady }, TimeSpan.FromSeconds(3));
 
@@ -475,6 +473,8 @@ public class AudioEngine : IDisposable
     public void Stop()
     {
         IsRunning = false;
+        CaptureLost = false;
+        OutputLost = false;
         StopAllClips();
         StopMonitor();
         var oldOutput = output;

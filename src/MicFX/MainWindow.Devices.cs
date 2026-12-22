@@ -30,13 +30,22 @@ public partial class MainWindow
     private List<AudioDeviceInfo> captureDevicesCache = new();
     private bool captureDevicesStale = true;
 
-    // The user wants the engine running, but the chosen mic is unplugged (or
-    // not up yet after boot): it starts as soon as the device is back.
-    private bool waitingForMic;
+    // What the pickers were last filled with, and whether that failed.
+    private List<AudioDeviceInfo> shownCaptureDevices = new();
+    private List<AudioDeviceInfo> shownRenderDevices = new();
+    private bool devicesUnread;
 
-    // While waiting: when to try again, for a mic that is there but cannot be
-    // opened. Null when only its return (OnDevicesChanged) can help.
+    // The user wants the engine running, but the chosen mic or output is
+    // missing (unplugged, not up yet after boot) or cannot be opened: it starts
+    // as soon as the device is back.
+    private bool waitingForMic;
+    private string waitingStatus = "";
+
+    // While waiting: when to try again. Soon for a device that is there but
+    // cannot be opened. For a missing one OnDevicesChanged is what counts, and
+    // this only makes sure that a lost notification cannot leave MicFX stopped.
     private DateTime? retryMicAt;
+    private static readonly TimeSpan LookAgainAfter = TimeSpan.FromSeconds(30);
 
     // Why the last StartEngine failed; null when it did not, or when trying
     // again cannot help (a mic with a format MicFX does not support).
@@ -60,61 +69,72 @@ public partial class MainWindow
 
     // ---------- devices ----------
 
-    private void PopulateDevices()
-    {
-        bool wasInitializing = initializing;
-        initializing = true;
-
-        try
-        {
-            FillDeviceLists();
-        }
-        finally
-        {
-            initializing = wasInitializing; // a device that vanishes meanwhile can throw
-        }
-    }
-
-    private void FillDeviceLists()
+    /// <summary>
+    /// Reads the devices and refills the lists, or leaves them alone when
+    /// <paramref name="onlyIfChanged"/> is set and they are up to date. Windows
+    /// can refuse to list its devices while one of them vanishes. Then the lists
+    /// stay as they are and the one-second timer tries again.
+    /// </summary>
+    private void PopulateDevices(bool onlyIfChanged = false)
     {
         var selectedMic = (comboMic.SelectedItem as AudioDeviceInfo)?.Id ?? settings.InputDeviceId;
         var selectedPreferred = (comboMicPreferred.SelectedItem as AudioDeviceInfo)?.Id
                                 ?? settings.PreferredInputDeviceId;
         var selectedOut = (comboOutput.SelectedItem as AudioDeviceInfo)?.Id ?? settings.OutputDeviceId;
-        var selectedMon = (comboMonitor.SelectedItem as AudioDeviceInfo)?.Id
-                          ?? settings.MonitorDeviceId
-                          ?? AudioDevices.GetDefaultRenderDeviceId();
+        var selectedMon = (comboMonitor.SelectedItem as AudioDeviceInfo)?.Id ?? settings.MonitorDeviceId;
 
-        // The device lists keep a remembered device even while it is unplugged
-        // or switched off ("(not connected)"), so the choice survives until it
-        // is back instead of falling to whatever Windows uses by default.
-        var captureDevices = AudioDevices.GetCaptureDevices();
+        // Everything that can fail comes first: a half-filled list would lose the choice in the others.
+        List<AudioDeviceInfo> captureDevices, renderDevices;
+        try
+        {
+            captureDevices = AudioDevices.GetCaptureDevices();
+            renderDevices = AudioDevices.GetRenderDevices();
+            selectedMic ??= AudioDevices.GetDefaultCaptureDeviceId(); // first run: nothing remembered yet
+            selectedMon ??= AudioDevices.GetDefaultRenderDeviceId();
+        }
+        catch
+        {
+            devicesUnread = true;
+            return;
+        }
+        devicesUnread = false;
         captureDevicesCache = captureDevices;
         captureDevicesStale = false;
-        comboMic.ItemsSource = AudioDevices.WithRemembered(captureDevices, selectedMic, settings.InputDeviceName);
-        if (captureDevices.FirstOrDefault(d => d.Id == selectedMic) is { } micDevice)
-            settings.InputDeviceName = micDevice.Name;
+        if (onlyIfChanged && captureDevices.SequenceEqual(shownCaptureDevices) && renderDevices.SequenceEqual(shownRenderDevices))
+            return;
+        shownCaptureDevices = captureDevices;
+        shownRenderDevices = renderDevices;
 
-        comboMicPreferred.ItemsSource = AudioDevices.WithRemembered(
-            captureDevices.Prepend(NoDevice), selectedPreferred, settings.PreferredInputDeviceName);
+        bool wasInitializing = initializing;
+        initializing = true;
+        try
+        {
+            // The device lists keep a remembered device even while it is unplugged
+            // or switched off ("(not connected)"), so the choice survives until it
+            // is back instead of falling to whatever Windows uses by default.
+            comboMic.ItemsSource = AudioDevices.WithRemembered(captureDevices, selectedMic, settings.InputDeviceName);
+            comboMicPreferred.ItemsSource = AudioDevices.WithRemembered(
+                captureDevices.Prepend(NoDevice), selectedPreferred, settings.PreferredInputDeviceName);
+            comboOutput.ItemsSource = renderDevices;
+            comboMonitor.ItemsSource = AudioDevices.WithRemembered(
+                renderDevices, selectedMon, settings.MonitorDeviceName);
+            // Learn the names while the devices are visible, for the placeholder later.
+            if (captureDevices.FirstOrDefault(d => d.Id == selectedMic) is { } micDevice)
+                settings.InputDeviceName = micDevice.Name;
+            if (renderDevices.FirstOrDefault(d => d.Id == selectedMon) is { } monitorDevice)
+                settings.MonitorDeviceName = monitorDevice.Name;
 
-        var renderDevices = AudioDevices.GetRenderDevices();
-        comboOutput.ItemsSource = renderDevices;
-        comboMonitor.ItemsSource = AudioDevices.WithRemembered(
-            renderDevices, selectedMon, settings.MonitorDeviceName);
-        // Learn the name while the device is visible, for the placeholder later.
-        if (renderDevices.FirstOrDefault(d => d.Id == selectedMon) is { } monitorDevice)
-            settings.MonitorDeviceName = monitorDevice.Name;
-
-        SelectById(comboMic, selectedMic);
-        SelectById(comboOutput, selectedOut);
-        SelectById(comboMonitor, selectedMon);
-        SelectById(comboMicPreferred, selectedPreferred);
-        if (comboMicPreferred.SelectedItem == null)
-            comboMicPreferred.SelectedItem = NoDevice;
-
-        if (comboMic.SelectedItem == null) // first run: nothing remembered yet
-            SelectById(comboMic, AudioDevices.GetDefaultCaptureDeviceId());
+            SelectById(comboMic, selectedMic);
+            SelectById(comboOutput, selectedOut);
+            SelectById(comboMonitor, selectedMon);
+            SelectById(comboMicPreferred, selectedPreferred);
+            if (comboMicPreferred.SelectedItem == null)
+                comboMicPreferred.SelectedItem = NoDevice;
+        }
+        finally
+        {
+            initializing = wasInitializing;
+        }
     }
 
     private static void SelectById(ComboBox combo, string? id)
@@ -134,7 +154,9 @@ public partial class MainWindow
 
     private void TryAutoStart()
     {
-        if (comboMic.SelectedItem != null && comboOutput.SelectedItem != null)
+        // A remembered device that is not there yet is waited for.
+        if ((comboMic.SelectedItem != null || settings.InputDeviceId != null)
+            && (comboOutput.SelectedItem != null || settings.OutputDeviceId != null))
             StartUnattended();
     }
 
@@ -167,8 +189,15 @@ public partial class MainWindow
     {
         if (captureDevicesStale)
         {
-            captureDevicesCache = AudioDevices.GetCaptureDevices();
-            captureDevicesStale = false;
+            try
+            {
+                captureDevicesCache = AudioDevices.GetCaptureDevices();
+                captureDevicesStale = false;
+            }
+            catch
+            {
+                // A device is just vanishing: the last list has to do, and it is read again next time.
+            }
         }
         var available = captureDevicesCache;
         var ids = available.Select(d => d.Id).ToHashSet();
@@ -236,20 +265,13 @@ public partial class MainWindow
         retryMicAt = null;
         if (comboOutput.SelectedItem is not AudioDeviceInfo render)
         {
-            txtStatus.Text = "Select an output device first.";
+            if (settings.OutputDeviceId != null)
+                WaitForMic("Waiting for the output device: MicFX starts when it's connected.");
+            else
+                txtStatus.Text = "Select an output device first.";
             return;
         }
-        AudioDeviceInfo? mic;
-        try
-        {
-            mic = ResolveInputDevice();
-        }
-        catch (Exception ex) // the device list changed while it was read
-        {
-            StartFailed(ex);
-            return;
-        }
-        if (mic == null)
+        if (ResolveInputDevice() is not AudioDeviceInfo mic)
         {
             if (comboMic.SelectedItem is AudioDeviceInfo wanted)
                 WaitForMic($"Waiting for {DeviceName(wanted)}: MicFX starts when it's connected.");
@@ -289,19 +311,14 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            StartFailed(ex);
+            engine.Stop();
+            startError = ex is NotSupportedException ? null : ex.Message;
+            waitingForMic = false;
+            activeInputId = null;
+            btnStartStop.Content = "Start";
+            SetStatusDot("error");
+            txtStatus.Text = "Error: " + ex.Message;
         }
-    }
-
-    private void StartFailed(Exception ex)
-    {
-        engine.Stop();
-        startError = ex is NotSupportedException ? null : ex.Message;
-        waitingForMic = false;
-        activeInputId = null;
-        btnStartStop.Content = "Start";
-        SetStatusDot("error");
-        txtStatus.Text = "Error: " + ex.Message;
     }
 
     private string BuildRunningStatus()
@@ -328,13 +345,15 @@ public partial class MainWindow
     private void WaitForMic(string status)
     {
         engine.Stop();
+        // Still waiting for the same thing: leave the status line to what was written there since.
+        if (!waitingForMic || status != waitingStatus) txtStatus.Text = status;
         waitingForMic = true;
-        retryMicAt = null;
+        waitingStatus = status;
+        retryMicAt = DateTime.UtcNow + LookAgainAfter;
         activeInputId = null;
         UpdateProbe();
         btnStartStop.Content = "Stop";
         SetStatusDot("idle");
-        txtStatus.Text = status;
         meterIn.Value = 0;
         meterOut.Value = 0;
     }
@@ -376,18 +395,30 @@ public partial class MainWindow
         autoSwitchTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         autoSwitchTimer.Tick += (_, _) =>
         {
-            CheckCapture();
-            EvaluateAutoSwitch();
-            EnsureMonitor();
-            RefreshRunningStatus(); // the mic's buffer grows when it has gaps
+            Guarded(() => { if (devicesUnread) OnDevicesChanged(); });
+            Guarded(CheckCapture);
+            Guarded(EvaluateAutoSwitch);
+            Guarded(EnsureMonitor);
+            Guarded(RefreshRunningStatus); // the mic's buffer grows when it has gaps
         };
         autoSwitchTimer.Start();
         UpdateProbe();
     }
 
+    /// <summary>
+    /// For the steps of the one-second timer: WPF never fires a timer again
+    /// whose handler has thrown, and every recovery depends on this one.
+    /// </summary>
+    private static void Guarded(Action step)
+    {
+        try { step(); }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+    }
+
     private void OnDevicesChanged()
     {
         PopulateDevices();
+        if (devicesUnread) return; // comes back here in a second
         if (!engine.IsRunning)
         {
             if (waitingForMic && ResolveInputDevice() != null) StartUnattended();
@@ -431,7 +462,8 @@ public partial class MainWindow
     {
         if (!engine.IsRunning && !waitingForMic) return;
         captureWatchdog.Reset();
-        StartEngine();
+        if (waitingForMic || engine.CaptureLost || engine.OutputLost) StartUnattended(); // must not end the recovery
+        else StartEngine();
     }
 
     private void ApplyMonitor()
@@ -535,13 +567,14 @@ public partial class MainWindow
     {
         if (waitingForMic && DateTime.UtcNow >= retryMicAt)
         {
+            PopulateDevices(onlyIfChanged: true);
             StartUnattended();
             return;
         }
         if (engine.CaptureLost || engine.OutputLost)
         {
-            // OnCaptureFailed or OnOutputFailed is on its way. If it never gets
-            // there (listing devices can throw while one vanishes), start here.
+            // OnCaptureFailed or OnOutputFailed is on its way, or it is waiting
+            // for the device lists. If nothing comes of it, start here.
             if (++lostChecks < 3) return;
             lostChecks = 0;
             StartUnattended();

@@ -122,25 +122,30 @@ public partial class MainWindow
 
     private void CollectSettings()
     {
-        var mic = comboMic.SelectedItem as AudioDeviceInfo;
-        settings.InputDeviceId = mic?.Id;
-        settings.InputDeviceName = mic == null ? null : DeviceName(mic);
+        // A list without a selection could not be read, or its device is missing
+        // (the output has no "not connected" entry). Either way the stored
+        // choice stays, so it is selected again once the device is back.
+        if (comboMic.SelectedItem is AudioDeviceInfo mic)
+        {
+            settings.InputDeviceId = mic.Id;
+            settings.InputDeviceName = DeviceName(mic);
+        }
         if (comboMicPreferred.SelectedItem is AudioDeviceInfo preferred && preferred.Id.Length > 0)
         {
             settings.PreferredInputDeviceId = preferred.Id;
             settings.PreferredInputDeviceName = DeviceName(preferred);
         }
-        else
+        else if (comboMicPreferred.SelectedItem != null) // "(none)"
         {
             settings.PreferredInputDeviceId = null;
             settings.PreferredInputDeviceName = null;
         }
-        // Nothing is selected while the output device is missing (its list has no
-        // "not connected" entry): keep it, so it is selected again once it is back.
         if (comboOutput.SelectedItem is AudioDeviceInfo output) settings.OutputDeviceId = output.Id;
-        var monitor = comboMonitor.SelectedItem as AudioDeviceInfo;
-        settings.MonitorDeviceId = monitor?.Id;
-        settings.MonitorDeviceName = monitor == null ? null : DeviceName(monitor);
+        if (comboMonitor.SelectedItem is AudioDeviceInfo monitor)
+        {
+            settings.MonitorDeviceId = monitor.Id;
+            settings.MonitorDeviceName = DeviceName(monitor);
+        }
         settings.MonitorEnabled = chkMonitor.IsChecked == true;
         settings.MonitorVoiceVolume = (float)sliderMonitorVoice.Value;
         settings.MonitorSoundVolume = (float)sliderMonitorSound.Value;
