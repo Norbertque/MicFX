@@ -81,6 +81,10 @@ public partial class MainWindow : Window
         TryAutoStart();
         Dispatcher.BeginInvoke(ResumeAiVoice, DispatcherPriority.Background);
         CheckCableSetup();
+        if (settings.LoadProblem != null)
+            ShowNotice(settings.LoadProblem, "Open folder", () => OpenUrl(AppSettings.SettingsDir),
+                onClose: () => Dispatcher.BeginInvoke(CheckCableSetup)); // whose notice this one may have replaced
+        SaveOnChanges();
         PrepareClips();
         _ = CheckForUpdatesAsync();
         if (Environment.GetCommandLineArgs().Contains("--updated"))
@@ -108,8 +112,7 @@ public partial class MainWindow : Window
                 }
                 return;
             }
-            CollectSettings();
-            settings.Save();
+            SaveSettings();
             autoSwitchTimer?.Stop();
             deviceDebounce?.Stop();
             deviceWatcher?.Dispose();

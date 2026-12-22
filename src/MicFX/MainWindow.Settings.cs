@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Threading;
 using MicFX.Audio;
 using MicFX.Models;
 using WinForms = System.Windows.Forms;
@@ -77,6 +79,47 @@ public partial class MainWindow
             ? device.Name[..^AudioDevices.NotConnectedSuffix.Length]
             : device.Name;
 
+    // ---------- saving ----------
+
+    private readonly DispatcherTimer saveTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+
+    /// <summary>
+    /// Saves the settings two seconds after the last change, so that a crash or
+    /// a power cut costs no more than that. This is the only hook: a control
+    /// that changes a setting raises one of these events, and they all travel
+    /// up to the window (from the settings flyout too) after the control's own
+    /// handler has run. Which setting it was does not matter, or whether it was
+    /// one at all: saving collects everything and writes only a difference.
+    /// Changes that come another way call SaveSoon themselves.
+    /// </summary>
+    private void SaveOnChanges()
+    {
+        saveTimer.Tick += (_, _) => SaveSettings();
+        AddHandler(RangeBase.ValueChangedEvent, new RoutedPropertyChangedEventHandler<double>((_, e) =>
+        {
+            if (e.OriginalSource is Slider) SaveSoon(); // meters and scroll bars raise it as well
+        }), handledEventsToo: true);
+        AddHandler(ToggleButton.CheckedEvent, new RoutedEventHandler((_, _) => SaveSoon()), handledEventsToo: true);
+        AddHandler(ToggleButton.UncheckedEvent, new RoutedEventHandler((_, _) => SaveSoon()), handledEventsToo: true);
+        AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler((_, _) => SaveSoon()), handledEventsToo: true);
+        AddHandler(Selector.SelectionChangedEvent, new SelectionChangedEventHandler((_, _) => SaveSoon()), handledEventsToo: true);
+        AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) => SaveSoon()), handledEventsToo: true);
+    }
+
+    private void SaveSoon()
+    {
+        if (initializing) return; // the device lists are being refilled
+        saveTimer.Stop();
+        saveTimer.Start();
+    }
+
+    private void SaveSettings()
+    {
+        saveTimer.Stop();
+        CollectSettings();
+        settings.Save();
+    }
+
     private void CollectSettings()
     {
         var mic = comboMic.SelectedItem as AudioDeviceInfo;
@@ -92,7 +135,9 @@ public partial class MainWindow
             settings.PreferredInputDeviceId = null;
             settings.PreferredInputDeviceName = null;
         }
-        settings.OutputDeviceId = (comboOutput.SelectedItem as AudioDeviceInfo)?.Id;
+        // Nothing is selected while the output device is missing (its list has no
+        // "not connected" entry): keep it, so it is selected again once it is back.
+        if (comboOutput.SelectedItem is AudioDeviceInfo output) settings.OutputDeviceId = output.Id;
         var monitor = comboMonitor.SelectedItem as AudioDeviceInfo;
         settings.MonitorDeviceId = monitor?.Id;
         settings.MonitorDeviceName = monitor == null ? null : DeviceName(monitor);
@@ -340,8 +385,7 @@ public partial class MainWindow
         settings.AccentColor = Theme.ToHex(Theme.Parse(hex));
         Theme.ApplyAccent(Theme.Parse(settings.AccentColor));
         RefreshAccentSwatches();
-        CollectSettings();
-        settings.Save();
+        SaveSettings();
     }
 
     private void PickCustomAccent()

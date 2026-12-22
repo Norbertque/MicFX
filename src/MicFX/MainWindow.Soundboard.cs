@@ -156,11 +156,7 @@ public partial class MainWindow
                     }
                 });
             }
-            Dispatcher.BeginInvoke(() =>
-            {
-                CollectSettings();
-                settings.Save();
-            });
+            Dispatcher.BeginInvoke(SaveSettings);
         });
     }
 
@@ -214,6 +210,7 @@ public partial class MainWindow
             tile.HotkeyMods = dialog.HotkeyMods;
             tile.HotkeyVk = dialog.HotkeyVk;
             tile.SkipSilence = dialog.SkipSilence;
+            SaveSoon(); // clicks in a context menu do not reach the window
         }
         RefreshHotkeys();
     }
@@ -248,8 +245,7 @@ public partial class MainWindow
         ReleaseCopy(tile.Path);
         RefreshTileIndexes();
         RefreshHotkeys();
-        CollectSettings();
-        settings.Save();
+        SaveSettings();
     }
 
     // ---------- playback ----------
