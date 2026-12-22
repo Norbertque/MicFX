@@ -34,6 +34,22 @@ public partial class MainWindow
     // not up yet after boot): it starts as soon as the device is back.
     private bool waitingForMic;
 
+    // While waiting: when to try again, for a mic that is there but cannot be
+    // opened. Null when only its return (OnDevicesChanged) can help.
+    private DateTime? retryMicAt;
+
+    // Why the last StartEngine failed; null when it did not, or when trying
+    // again cannot help (a mic with a format MicFX does not support).
+    private string? startError;
+
+    // Mic recovery: a stream that ends with an error is reported by the engine
+    // (OnCaptureFailed), one that just goes quiet is noticed by the watchdog.
+    private readonly CaptureWatchdog captureWatchdog = new();
+    private string? watchedInputId;
+    private DateTime lastCaptureRestart;
+    private string silentMicStatus = "";
+    private static readonly TimeSpan RestartGuard = TimeSpan.FromSeconds(5);
+
     // Monitor recovery: a failed or missing headphone device is retried by
     // EnsureMonitor, but not more often than this allows.
     private DateTime nextMonitorAttempt;
@@ -108,7 +124,28 @@ public partial class MainWindow
     private void TryAutoStart()
     {
         if (comboMic.SelectedItem != null && comboOutput.SelectedItem != null)
-            StartEngine();
+            StartUnattended();
+    }
+
+    /// <summary>
+    /// Starts or restarts the engine when nobody has just asked for it: at
+    /// launch, when the mic is switched, comes back or has failed. MicFX may be
+    /// in the tray then, where an error message helps nobody, so a mic that
+    /// cannot be opened (another app has it, the device is still resetting) is
+    /// tried again until it can be, or until the user presses Stop.
+    /// </summary>
+    private void StartUnattended()
+    {
+        StartEngine();
+        if (startError != null) RetryLater(startError);
+    }
+
+    private void RetryLater(string reason)
+    {
+        var delay = captureWatchdog.NextRetryDelay();
+        WaitForMic($"Not running, next try in {delay.TotalSeconds:0} s: {reason}");
+        SetStatusDot("error");
+        retryMicAt = DateTime.UtcNow + delay;
     }
 
     /// <summary>
@@ -177,13 +214,15 @@ public partial class MainWindow
         if (!engine.IsRunning || PreferredInputId() == null) return;
         var chosen = ResolveInputDevice();
         if (chosen != null && chosen.Id != activeInputId)
-            StartEngine();
+            StartUnattended();
         else
             UpdateProbe();
     }
 
     private void StartEngine()
     {
+        startError = null;
+        retryMicAt = null;
         if (comboOutput.SelectedItem is not AudioDeviceInfo render)
         {
             txtStatus.Text = "Select an output device first.";
@@ -206,6 +245,14 @@ public partial class MainWindow
             return;
         }
 
+        if (mic.Id != watchedInputId)
+        {
+            watchedInputId = mic.Id;
+            captureWatchdog.Reset();
+        }
+        // Exclusive access is refused while anyone else has the mic open, the probe included.
+        if (CurrentLatencyMode() == "Lowest" && probe.IsWatching(mic.Id)) probe.Stop(wait: true);
+
         try
         {
             engine.Start(AudioDevices.GetDevice(mic.Id), AudioDevices.GetDevice(render.Id));
@@ -222,6 +269,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             engine.Stop();
+            startError = ex is NotSupportedException ? null : ex.Message;
             waitingForMic = false;
             activeInputId = null;
             btnStartStop.Content = "Start";
@@ -255,6 +303,7 @@ public partial class MainWindow
     {
         engine.Stop();
         waitingForMic = true;
+        retryMicAt = null;
         activeInputId = null;
         UpdateProbe();
         btnStartStop.Content = "Stop";
@@ -301,6 +350,7 @@ public partial class MainWindow
         autoSwitchTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         autoSwitchTimer.Tick += (_, _) =>
         {
+            CheckCapture();
             EvaluateAutoSwitch();
             EnsureMonitor();
             RefreshRunningStatus(); // the mic's buffer grows when it has gaps
@@ -314,7 +364,7 @@ public partial class MainWindow
         PopulateDevices();
         if (!engine.IsRunning)
         {
-            if (waitingForMic) StartEngine(); // starts if the mic is back, else keeps waiting
+            if (waitingForMic && ResolveInputDevice() != null) StartUnattended();
             return;
         }
 
@@ -330,16 +380,20 @@ public partial class MainWindow
             txtStatus.Text = "Microphone disconnected.";
             return;
         }
-        if (chosen.Id != activeInputId)
-            StartEngine(); // restarts on the newly preferred/available mic
-        else
+        if (captureWatchdog.GaveUp) captureWatchdog.Reset(); // something changed: worth another try
+        else if (chosen.Id == activeInputId && !engine.CaptureLost)
+        {
             EnsureMonitor(); // e.g. the headphones were just switched on
+            return;
+        }
+        StartUnattended(); // on the newly preferred/available mic, or the same one once more
     }
 
     private void StopEngine()
     {
         engine.Stop();
         waitingForMic = false;
+        retryMicAt = null;
         btnStartStop.Content = "Start";
         SetStatusDot("idle");
         txtStatus.Text = "Stopped";
@@ -349,7 +403,9 @@ public partial class MainWindow
 
     private void RestartIfRunning()
     {
-        if (engine.IsRunning || waitingForMic) StartEngine();
+        if (!engine.IsRunning && !waitingForMic) return;
+        captureWatchdog.Reset();
+        StartEngine();
     }
 
     private void ApplyMonitor()
@@ -405,7 +461,7 @@ public partial class MainWindow
     private void OnOutputFailed(Exception ex)
     {
         if (!engine.IsRunning) return;
-        if (DateTime.UtcNow - lastOutputRestart < TimeSpan.FromSeconds(5))
+        if (DateTime.UtcNow - lastOutputRestart < RestartGuard)
         {
             StopEngine();
             SetStatusDot("error");
@@ -414,6 +470,68 @@ public partial class MainWindow
         }
         lastOutputRestart = DateTime.UtcNow;
         StartEngine();
+    }
+
+    /// <summary>
+    /// The mic's stream ended with an error. Its device may be gone, which is
+    /// for OnDevicesChanged to handle: the notification that leads there is
+    /// debounced and comes later than this. Otherwise it was reset (a format
+    /// change, a quick replug) or taken over by another app: open it again at
+    /// once, but not over and over.
+    /// </summary>
+    private void OnCaptureFailed(Exception ex)
+    {
+        if (!engine.IsRunning || !engine.CaptureLost) return; // already restarted for another reason
+        captureDevicesStale = true;
+        if (ResolveInputDevice()?.Id != activeInputId)
+        {
+            OnDevicesChanged();
+            return;
+        }
+
+        if (engine.CaptureFlow is { Exclusive: true } flow && flow.Running < RestartGuard)
+        {
+            engine.DisableExclusiveCapture(); // and try shared mode right away; happens once per mic
+        }
+        else if (DateTime.UtcNow - lastCaptureRestart < RestartGuard)
+        {
+            RetryLater(ex.Message);
+            return;
+        }
+        lastCaptureRestart = DateTime.UtcNow;
+        StartUnattended();
+    }
+
+    /// <summary>
+    /// Once a second: tries a mic again that could not be opened, and restarts
+    /// one whose stream is open but has gone quiet.
+    /// </summary>
+    private void CheckCapture()
+    {
+        if (waitingForMic && DateTime.UtcNow >= retryMicAt)
+        {
+            StartUnattended();
+            return;
+        }
+        if (engine.CaptureLost || engine.CaptureFlow is not { } flow) return; // OnCaptureFailed is on its way
+        switch (captureWatchdog.Check(flow))
+        {
+            case CaptureVerdict.Restart:
+                StartUnattended();
+                break;
+            case CaptureVerdict.RestartShared:
+                engine.DisableExclusiveCapture();
+                StartUnattended();
+                break;
+            case CaptureVerdict.GiveUp:
+                string name = captureDevicesCache.FirstOrDefault(d => d.Id == activeInputId)?.Name ?? "the microphone";
+                silentMicStatus = $"Running, but {name} sends no audio data. Check it, or choose another microphone.";
+                txtStatus.Text = silentMicStatus;
+                break;
+            case CaptureVerdict.Fine:
+                if (!captureWatchdog.GaveUp && txtStatus.Text == silentMicStatus) txtStatus.Text = runningStatus;
+                break;
+        }
     }
 
     private void CheckCableSetup()
@@ -457,8 +575,13 @@ public partial class MainWindow
 
     private void StartStop_Click(object sender, RoutedEventArgs e)
     {
-        if (engine.IsRunning || waitingForMic) StopEngine();
-        else StartEngine();
+        if (engine.IsRunning || waitingForMic)
+        {
+            StopEngine();
+            return;
+        }
+        captureWatchdog.Reset();
+        StartEngine();
     }
 
     private void RefreshDevices_Click(object sender, RoutedEventArgs e) => PopulateDevices();

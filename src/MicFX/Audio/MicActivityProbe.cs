@@ -102,7 +102,8 @@ public sealed class MicActivityProbe : IDisposable
         return true;
     }
 
-    public void Stop()
+    /// <param name="wait">Return only once the device is free, which can take a quarter of a second.</param>
+    public void Stop(bool wait = false)
     {
         var old = capture;
         capture = null;
@@ -111,11 +112,12 @@ public sealed class MicActivityProbe : IDisposable
         if (old == null) return;
         old.StopRecording();
         // Dispose waits for the stream's thread, which may be asleep until its
-        // next look: too long to hold up the UI.
-        Task.Run(() =>
+        // next look: too long to hold up the UI without need.
+        var closed = Task.Run(() =>
         {
             try { old.Dispose(); } catch { /* the device may already be gone */ }
         });
+        if (wait) closed.Wait(TimeSpan.FromSeconds(1));
     }
 
     public void Dispose() => Stop();

@@ -27,7 +27,11 @@ public class AudioEngine : IDisposable
 
     private static readonly Guid IeeeFloatSubFormat = new("00000003-0000-0010-8000-00aa00389b71");
 
-    private WasapiCapture? capture;
+    private IWaveIn? capture;
+    private CaptureMeter? captureMeter;
+    private string? captureDeviceId;
+    // Mics whose exclusive stream opened but did not work: shared from then on, until MicFX restarts.
+    private readonly HashSet<string> sharedOnly = new();
     private WasapiOut? output;
     private WasapiOut? monitorOutput;
     private WasapiOut? previewOutput;
@@ -155,6 +159,21 @@ public class AudioEngine : IDisposable
     }
 
     /// <summary>
+    /// Raised when the microphone's stream stops on its own: unplugged, its
+    /// format changed, or taken over exclusively by another app. The graph
+    /// keeps running, but on silence, until the engine is restarted. Comes in
+    /// through the SynchronizationContext Start ran on (the UI thread), like
+    /// MonitorFailed.
+    /// </summary>
+    public event Action<Exception>? CaptureFailed;
+
+    /// <summary>The current microphone stream has ended (see CaptureFailed).</summary>
+    public bool CaptureLost { get; private set; }
+
+    /// <summary>What the microphone has delivered since Start(), for CaptureWatchdog; null while stopped.</summary>
+    public CaptureFlow? CaptureFlow => IsRunning ? captureMeter?.Read() : null;
+
+    /// <summary>
     /// Raised when the monitor device stops on its own: switched off,
     /// unplugged, or reset by a format change. The monitor is already torn
     /// down; call SetMonitor again once the device is usable. NAudio posts
@@ -179,9 +198,11 @@ public class AudioEngine : IDisposable
     {
         Stop();
         CaptureNote = null;
+        CaptureLost = false;
         if (denoiseEnabled && IsAiDenoise(denoiseMode))
             Task.WaitAny(new[] { aiDenoiseReady }, TimeSpan.FromSeconds(3));
 
+        captureDeviceId = input.ID;
         capture = StartCapture(input);
         var format = NormalizeFormat(capture.WaveFormat);
         if (format.Channels > 2)
@@ -197,9 +218,11 @@ public class AudioEngine : IDisposable
         MicQualityNote = format.SampleRate < 44100
             ? $"this mic only sends {format.SampleRate / 1000} kHz sound, as Bluetooth headsets do, so the voice stays dull"
             : null;
+        var meter = captureMeter = new CaptureMeter(format.AverageBytesPerSecond, capture is ExclusiveCapture);
         capture.DataAvailable += (_, e) =>
         {
             AudioThreadPriority.Promote(); // raised on the capture thread
+            meter.Add(e.BytesRecorded);
             if (!MicActivityProbe.IsDigitalSilence(e.Buffer, e.BytesRecorded))
                 lastInputSoundUtc = DateTime.UtcNow;
             micBuffer?.AddSamples(e.Buffer, 0, e.BytesRecorded);
@@ -283,41 +306,77 @@ public class AudioEngine : IDisposable
     /// Recording is already running when this returns — the DataAvailable
     /// subscription is attached moments later, which only drops a few ms.
     /// </summary>
-    private WasapiCapture StartCapture(MMDevice device)
+    private IWaveIn StartCapture(MMDevice device)
     {
-        int ms = CaptureLatencyMs;
-        if (latencyMode == "Lowest")
-        {
-            var candidates = new[]
-            {
-                new WaveFormat(48000, 16, 2), new WaveFormat(48000, 16, 1),
-                new WaveFormat(48000, 24, 2), new WaveFormat(48000, 24, 1),
-                new WaveFormat(44100, 16, 2), new WaveFormat(44100, 16, 1),
-            };
-            foreach (var fmt in candidates)
-            {
-                var attempt = new WasapiCapture(device, true, ms)
-                {
-                    ShareMode = AudioClientShareMode.Exclusive,
-                    WaveFormat = fmt
-                };
-                try
-                {
-                    attempt.StartRecording();
-                    CaptureNote = "exclusive mic access";
-                    return attempt;
-                }
-                catch
-                {
-                    attempt.Dispose();
-                }
-            }
-            CaptureNote = "exclusive mode not supported by this mic — using shared";
-        }
+        if (latencyMode == "Lowest" && StartExclusiveCapture(device) is { } exclusive) return exclusive;
 
-        var shared = new WasapiCapture(device, true, ms);
+        var shared = new WasapiCapture(device, true, CaptureLatencyMs);
+        shared.RecordingStopped += OnRecordingStopped;
         shared.StartRecording();
         return shared;
+    }
+
+    /// <summary>Null when exclusive access is not possible; CaptureNote says why.</summary>
+    private ExclusiveCapture? StartExclusiveCapture(MMDevice device)
+    {
+        if (sharedOnly.Contains(device.ID))
+        {
+            CaptureNote = "exclusive mode does not work with this mic — using shared";
+            return null;
+        }
+        CaptureNote = "exclusive mode not supported by this mic — using shared";
+        // Above 16 bits a format has to be described in the extensible form.
+        var candidates = new[]
+        {
+            new WaveFormat(48000, 16, 2), new WaveFormat(48000, 16, 1),
+            new WaveFormatExtensible(48000, 24, 2), new WaveFormatExtensible(48000, 24, 1),
+            new WaveFormat(44100, 16, 2), new WaveFormat(44100, 16, 1),
+        };
+        foreach (var format in candidates)
+        {
+            var attempt = new ExclusiveCapture(device, format, CaptureLatencyMs);
+            attempt.RecordingStopped += OnRecordingStopped;
+            try
+            {
+                attempt.StartRecording();
+                CaptureNote = "exclusive mic access";
+                return attempt;
+            }
+            catch (Exception ex)
+            {
+                attempt.Dispose();
+                // These have nothing to do with the format: another one won't help.
+                if (ex.HResult == ExclusiveCapture.DeviceInUse)
+                {
+                    CaptureNote = "mic in use by another app, so no exclusive access — using shared";
+                    return null;
+                }
+                if (ex.HResult == ExclusiveCapture.NotAllowed)
+                {
+                    CaptureNote = "exclusive mode is turned off for this mic in Windows — using shared";
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The current mic's exclusive stream does not work: Start() opens this mic
+    /// in shared mode from now on.
+    /// </summary>
+    public void DisableExclusiveCapture()
+    {
+        if (captureDeviceId != null) sharedOnly.Add(captureDeviceId);
+    }
+
+    private void OnRecordingStopped(object? sender, StoppedEventArgs e)
+    {
+        // Stops we initiate carry no exception and happen after `capture` has
+        // been replaced, so only a failure of the live stream gets through.
+        if (e.Exception == null || !ReferenceEquals(sender, capture)) return;
+        CaptureLost = true;
+        CaptureFailed?.Invoke(e.Exception);
     }
 
     private static BufferedWaveProvider NewMonitorBuffer() =>
@@ -410,11 +469,13 @@ public class AudioEngine : IDisposable
         StopAllClips();
         StopMonitor();
         var oldOutput = output;
+        var oldCapture = capture;
         output = null; // before stopping, so its PlaybackStopped is recognised as ours
-        try { capture?.StopRecording(); } catch { }
-        try { oldOutput?.Stop(); } catch { }
-        capture?.Dispose();
         capture = null;
+        captureMeter = null;
+        try { oldCapture?.StopRecording(); } catch { }
+        try { oldOutput?.Stop(); } catch { }
+        oldCapture?.Dispose();
         oldOutput?.Dispose();
         micBuffer = null;
         micReader = null;

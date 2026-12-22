@@ -52,6 +52,7 @@ public partial class MainWindow : Window
         engine.LevelsAvailable += levels.Post;
         engine.ClipEnded += OnClipEndedUi;
         engine.MonitorFailed += _ => Dispatcher.BeginInvoke(OnMonitorFailed);
+        engine.CaptureFailed += ex => Dispatcher.BeginInvoke(() => OnCaptureFailed(ex));
         engine.OutputFailed += ex => Dispatcher.BeginInvoke(() => OnOutputFailed(ex));
 
         comboEqPreset.Items.Add("Presets…");
