@@ -15,8 +15,20 @@ namespace MicFX.Audio;
 /// </summary>
 public sealed class MicActivityProbe : IDisposable
 {
+    // Windows collects this much before it is lost; NAudio looks every half of
+    // it. Four looks a second are plenty: the caller asks once a second whether
+    // there was sound in the last 1.5 s, so a look 0.25 s late still counts at
+    // the next question, while each look wakes a CPU core.
+    private const int BufferMs = 500;
+
     private WasapiCapture? capture;
-    private DateTime lastSoundUtc = DateTime.MinValue;
+    private SoundMark lastSound = new();
+
+    /// <summary>When one stream last carried sound; a late callback of an old stream cannot touch the next one's.</summary>
+    private sealed class SoundMark
+    {
+        public DateTime Utc = DateTime.MinValue;
+    }
 
     // A device that could not be opened is retried after a pause, not on
     // every call (the caller polls once a second).
@@ -30,7 +42,7 @@ public sealed class MicActivityProbe : IDisposable
     /// <summary>Set when the device could not be opened (busy, exclusive-mode holder, …).</summary>
     public bool Failed { get; private set; }
 
-    public bool HasSoundWithin(TimeSpan window) => DateTime.UtcNow - lastSoundUtc <= window;
+    public bool HasSoundWithin(TimeSpan window) => DateTime.UtcNow - lastSound.Utc <= window;
 
     /// <summary>Already listening to this device, so there is nothing to open.</summary>
     public bool IsWatching(string deviceId) => capture != null && DeviceId == deviceId;
@@ -41,30 +53,42 @@ public sealed class MicActivityProbe : IDisposable
 
     public void Watch(MMDevice device)
     {
-        if (DeviceId == device.ID && capture != null) return;
+        string id = device.ID;
+        if (IsWatching(id)) return;
         Stop();
         try
         {
-            capture = new WasapiCapture(device, false, 50);
-            capture.DataAvailable += OnData;
-            capture.StartRecording();
-            DeviceId = device.ID;
+            var opened = new WasapiCapture(device, false, BufferMs);
+            capture = opened;
+            var mark = lastSound = new SoundMark();
+            opened.DataAvailable += (_, e) =>
+            {
+                if (!IsDigitalSilence(e.Buffer, e.BytesRecorded)) mark.Utc = DateTime.UtcNow;
+            };
+            // The stream can die while the device stays listed (a format
+            // change, exclusive access by another app): open it again later
+            // instead of listening to nothing. Raised on the caller's (UI) thread.
+            opened.RecordingStopped += (_, e) =>
+            {
+                if (e.Exception != null && ReferenceEquals(opened, capture)) Fail(id);
+            };
+            opened.StartRecording();
+            DeviceId = id;
             Failed = false;
             failedDeviceId = null;
         }
         catch
         {
-            Stop();
-            Failed = true;
-            failedDeviceId = device.ID;
-            failedAtUtc = DateTime.UtcNow;
+            Fail(id);
         }
     }
 
-    private void OnData(object? sender, WaveInEventArgs e)
+    private void Fail(string deviceId)
     {
-        if (!IsDigitalSilence(e.Buffer, e.BytesRecorded))
-            lastSoundUtc = DateTime.UtcNow;
+        Stop();
+        Failed = true;
+        failedDeviceId = deviceId;
+        failedAtUtc = DateTime.UtcNow;
     }
 
     /// <summary>
@@ -80,15 +104,18 @@ public sealed class MicActivityProbe : IDisposable
 
     public void Stop()
     {
-        if (capture != null)
-        {
-            capture.DataAvailable -= OnData;
-            try { capture.StopRecording(); } catch { }
-            capture.Dispose();
-            capture = null;
-        }
+        var old = capture;
+        capture = null;
         DeviceId = null;
-        lastSoundUtc = DateTime.MinValue;
+        lastSound = new SoundMark();
+        if (old == null) return;
+        old.StopRecording();
+        // Dispose waits for the stream's thread, which may be asleep until its
+        // next look: too long to hold up the UI.
+        Task.Run(() =>
+        {
+            try { old.Dispose(); } catch { /* the device may already be gone */ }
+        });
     }
 
     public void Dispose() => Stop();
