@@ -1,5 +1,7 @@
 using System.IO;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MicFX.Models;
 
@@ -105,33 +107,114 @@ public class AppSettings
     public static string SettingsDir =>
         System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MicFX");
 
-    private static string SettingsPath => System.IO.Path.Combine(SettingsDir, "settings.json");
+    private static string DefaultPath => System.IO.Path.Combine(SettingsDir, "settings.json");
 
-    public static AppSettings Load()
+    /// <summary>What to tell the user when the settings file could not be read; null when all is well.</summary>
+    [JsonIgnore]
+    public string? LoadProblem { get; private set; }
+
+    // What the file holds, as far as this instance knows: skips needless
+    // writes. Null while the file is missing or could not be read, which also
+    // keeps a damaged file from replacing the good backup.
+    private string? savedJson;
+
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+
+    /// <summary>
+    /// Reads the settings. When the file is damaged, a copy is kept as
+    /// settings.damaged.json and the previous save (settings.json.bak) is used
+    /// instead; without one, MicFX starts with defaults. A missing file is a
+    /// first run, or a deliberate reset by deleting it, so the backup is not
+    /// used then.
+    /// </summary>
+    /// <param name="path">For tests; the default is settings.json in SettingsDir.</param>
+    public static AppSettings Load(string? path = null)
     {
+        path ??= DefaultPath;
+        if (!File.Exists(path)) return new AppSettings();
+        if (Read(path) is { } settings) return settings;
+
+        settings = Read(BackupPath(path));
+        bool restored = settings != null;
+        settings ??= new AppSettings();
+        settings.savedJson = null; // not what the main file holds
+        // Replace the damaged file now: a crash before the next save must not
+        // end up here again. Save keeps a copy of it.
+        bool kept = settings.Save(path);
+        settings.LoadProblem = "The settings file could not be read. " +
+            (restored ? "MicFX went back to the previous save." : "MicFX starts with default settings.") +
+            (kept ? $" The unreadable file is kept as {System.IO.Path.GetFileName(DamagedPath(path))}." : "");
+        return settings;
+    }
+
+    /// <summary>The settings in a file, or null when it is missing, unreadable or damaged.</summary>
+    private static AppSettings? Read(string path)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                string json = File.ReadAllText(path);
+                var settings = JsonSerializer.Deserialize<AppSettings>(json);
+                if (settings != null) settings.savedJson = json;
+                return settings;
+            }
+            catch (IOException) when (attempt < 4 && File.Exists(path))
+            {
+                Thread.Sleep(50); // a virus scanner or backup tool has it open for a moment
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes the settings, unless the file already holds exactly these. The
+    /// new content goes to a temporary file first and then takes the place of
+    /// the old one in a single step, so a crash or power cut leaves either the
+    /// old settings or the new ones, never half a file. The previous save is
+    /// kept as settings.json.bak. False when it could not be written; that
+    /// should never take the app down.
+    /// </summary>
+    /// <param name="path">For tests; the default is settings.json in SettingsDir.</param>
+    public bool Save(string? path = null)
+    {
+        path ??= DefaultPath;
         try
         {
-            if (File.Exists(SettingsPath))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath)) ?? new AppSettings();
+            string json = JsonSerializer.Serialize(this, Indented);
+            bool exists = File.Exists(path);
+            if (exists && json == savedJson) return true;
+
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+            string temp = path + ".tmp";
+            using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write))
+            {
+                file.Write(Encoding.UTF8.GetBytes(json));
+                file.Flush(flushToDisk: true); // before the rename, or a power cut could leave it empty
+            }
+            if (exists && savedJson != null)
+            {
+                try { File.Copy(path, BackupPath(path), overwrite: true); } catch { /* the save matters more */ }
+            }
+            else if (exists)
+            {
+                // Never read successfully: if it cannot be copied either, it is not replaced.
+                File.Copy(path, DamagedPath(path), overwrite: true);
+            }
+            File.Move(temp, path, overwrite: true);
+            savedJson = json;
+            return true;
         }
         catch
         {
-            // Corrupt settings file — start fresh rather than crash on launch.
+            return false;
         }
-        return new AppSettings();
     }
 
-    public void Save()
-    {
-        try
-        {
-            Directory.CreateDirectory(SettingsDir);
-            File.WriteAllText(SettingsPath,
-                JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
-        }
-        catch
-        {
-            // Not being able to persist settings should never take the app down.
-        }
-    }
+    private static string BackupPath(string path) => path + ".bak";
+
+    private static string DamagedPath(string path) => System.IO.Path.ChangeExtension(path, ".damaged.json");
 }
