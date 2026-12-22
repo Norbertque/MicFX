@@ -84,13 +84,17 @@ mic -> mono, 80 Hz low cut -> noise suppression -> gain -> gate -> AI voice
 - Latency modes in the settings menu: Normal (about 115 ms mouth-to-app with
   AI (best), 90 ms with spectral; safest), Low (smaller buffers), Lowest
   (additionally opens the mic in WASAPI exclusive mode, bypassing the Windows
-  audio engine; falls back to shared if the device refuses)
+  audio engine; falls back to shared if the device refuses or does not deliver
+  properly)
+- Recovers on its own when the mic is unplugged, reset or taken over by
+  another app, and says so in the status line while it cannot
 - Closing the window minimizes to the system tray; optional start with
   Windows (minimized)
 - In-app auto-update from GitHub releases, checked at startup or on demand
   from the settings menu
 - Theme color: preset accent colors or a custom one
-- Settings persisted in `%APPDATA%\MicFX\settings.json`
+- Settings persisted in `%APPDATA%\MicFX\settings.json`, two seconds after
+  a change; the previous version is kept next to it as a backup
 
 ## Setup
 
@@ -263,7 +267,8 @@ The helper models are made by `tools/export_contentvec.py` and
 
 | Symptom | Fix |
 |---|---|
-| "Error: ... device in use" on Start | Another application holds the device in exclusive mode. Disable exclusive mode in the device's sound settings or close the other application. |
+| "Error: ... device in use" on Start, or "Not running, next try in ..." | Another application holds the device in exclusive mode. Disable exclusive mode in the device's sound settings or close the other application. |
+| "Running, but ... sends no audio data" | The mic is open but delivers nothing, not even silence: a virtual mic whose application is closed, or a driver that hangs. Start that application, replug the mic or choose another one. |
 | Discord hears nothing | Check MicFX output is CABLE Input, Discord input is CABLE Output, and the engine is running (meters move when you talk). |
 | Crackling or dropouts | Switch the latency setting back to Normal in the settings menu, or close CPU-heavy applications. |
 | Voice sounds dull | With a Bluetooth headset, the mic only sends telephone quality (8 or 16 kHz) while it is in use; the status line says so. Use another mic, or the headset's cable or USB dongle. Otherwise try the EQ presets Bright & Clear or Cut The Mud. |
@@ -285,6 +290,10 @@ src/MicFX/
     AudioEngine.cs               real-time graph, start/stop, live parameters
     AudioDevices.cs              WASAPI endpoint enumeration and input selection
     DeviceWatcher.cs             endpoint add/remove notifications for auto-switching
+    MicActivityProbe.cs          listens whether the auto-switch mic carries audio
+    ExclusiveCapture.cs          WASAPI exclusive-mode capture for the "Lowest" latency
+    CaptureWatchdog.cs           notices a mic stream that has gone quiet, paces restarts
+    ClipPlayer.cs                soundboard clips: decoded ahead on their own thread, mixed
     BufferedResamplingSampleProvider.cs  capture buffer between two device clocks
     VoiceInputSampleProvider.cs  80 Hz low cut, stereo microphone to mono
     SincResampler.cs             streaming sample-rate converter
@@ -300,6 +309,7 @@ src/MicFX/
     CompressorSampleProvider.cs  voice leveler with auto make-up
     EqualizerSampleProvider.cs   10-20 band biquad peaking EQ
     SpectrumTapSampleProvider.cs sample window for the spectrum display
+    LevelMailbox.cs              hands the latest meter levels to the UI
     TeeSampleProvider.cs         split-off for self-monitoring
     AiVoiceSampleProvider.cs     AI voice stage: dry/converted crossfade, silence while loading
     VoiceStream.cs               block timeline, SOLA joins, deadlines and drop-outs
