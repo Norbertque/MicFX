@@ -19,6 +19,15 @@
     <Description>Microphone processor for Windows</Description>
   </PropertyGroup>
 
+  <!-- Published builds carry MicFX and its libraries precompiled, so start-up
+       does not wait for the JIT compiler; hot code is still recompiled for the
+       PC it runs on. The .NET runtime itself ships precompiled anyway, so not
+       composite: that would compile all of it again into one far larger image. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <PublishReadyToRunComposite>false</PublishReadyToRunComposite>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="NAudio" Version="2.2.1" />
     <!-- Managed API only: the native runtime is downloaded on first use of the AI voice. -->
