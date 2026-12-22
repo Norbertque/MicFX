@@ -237,7 +237,7 @@ public class BufferedResamplingTests
         d.Run(1);
         d.MicStalled = true;
         d.Run(120);
-        Assert.All(d.Played.TakeLast(OutputRate * 60), v => Assert.Equal(0f, v));
+        Assert.DoesNotContain(d.Played.TakeLast(OutputRate * 60), v => v != 0f);
         Assert.Equal(1, d.Provider.Underruns);
         d.MicStalled = false;
         d.Run(1);
@@ -259,7 +259,7 @@ public class BufferedResamplingTests
             for (int i = 0; i < 5; i++) buffer.AddSamples(chunk, 0, chunk.Length);
             Array.Fill(y, float.NaN);
             Assert.Equal(size, p.Read(y, 0, size));
-            Assert.All(y[..size], v => Assert.Equal(0f, v));
+            Assert.DoesNotContain(y[..size], v => v != 0f);
         }
     }
 

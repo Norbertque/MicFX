@@ -126,6 +126,6 @@ public class NoiseGateTests
             previous = v;
         }
         Assert.Equal(level, after[^1]);
-        Assert.All(TestSignals.ReadAll(gate, 480), v => Assert.Equal(level, v));
+        Assert.DoesNotContain(TestSignals.ReadAll(gate, 480), v => v != level);
     }
 }

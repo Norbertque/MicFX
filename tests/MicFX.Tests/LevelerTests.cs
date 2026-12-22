@@ -202,7 +202,7 @@ public class LevelerTests
         var x = SyntheticVoice.AtPeak(SyntheticVoice.Vowel(SyntheticVoice.A, 120, 1), -6);
         x[Rate / 4] = float.NaN;
         var y = Level(x, 50, out _);
-        Assert.All(y[(Rate / 2)..], v => Assert.True(float.IsFinite(v)));
+        Assert.DoesNotContain(y[(Rate / 2)..], v => !float.IsFinite(v));
     }
 
     /// <summary>One gain for both channels, so the stereo image stays.</summary>

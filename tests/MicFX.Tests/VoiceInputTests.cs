@@ -119,7 +119,7 @@ public class VoiceInputTests
         var p = new VoiceInputSampleProvider(TestSignals.Stereo(n => n < Rate ? (Voice[n], 0.5f * Voice[n]) : (0f, 0f)));
         var y = TestSignals.ReadAll(p, 8 * Rate);
         Assert.DoesNotContain(y, v => v != 0f && Math.Abs(v) < 1.2e-38f);
-        Assert.All(y[(4 * Rate)..], v => Assert.Equal(0f, v));
+        Assert.DoesNotContain(y[(4 * Rate)..], v => v != 0f);
     }
 
     [Fact]
@@ -127,7 +127,7 @@ public class VoiceInputTests
     {
         var p = new VoiceInputSampleProvider(TestSignals.Stereo(n => n == 1000 ? (float.NaN, 0f) : (Voice[n], Voice[n])));
         var y = TestSignals.ReadAll(p, Rate * 2);
-        Assert.All(y[2000..], v => Assert.True(float.IsFinite(v)));
+        Assert.DoesNotContain(y[2000..], v => !float.IsFinite(v));
         Assert.True(TestSignals.RmsDb(y.AsSpan(Rate)) > -30);
     }
 }
