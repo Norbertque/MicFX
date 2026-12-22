@@ -261,7 +261,8 @@ src/MicFX/
     AudioEngine.cs               real-time graph, start/stop, live parameters
     AudioDevices.cs              WASAPI endpoint enumeration and input selection
     DeviceWatcher.cs             endpoint add/remove notifications for auto-switching
-    DriftCompensatingSampleProvider.cs  bounds latency against clock drift
+    BufferedResamplingSampleProvider.cs  capture buffer between two device clocks
+    SincResampler.cs             streaming sample-rate converter
     RnNoiseSampleProvider.cs     RNNoise (ML) denoiser, strength blend, P/Invoke wrapper
     VoiceGate.cs                 speech-probability gate
     PeakLimiterSampleProvider.cs lookahead safety limiter

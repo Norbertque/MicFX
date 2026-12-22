@@ -102,13 +102,10 @@ public class AudioEngine : IDisposable
     private int OutputLatencyMs => latencyMode switch { "Lowest" => 20, "Low" => 25, _ => 50 };
 
     /// <summary>
-    /// Drift-guard bounds, scaled to the latency mode. The target must stay
-    /// above one output pull so a correction can't leave the buffer too empty
-    /// to satisfy the next read (which would insert a click of silence); the
-    /// ceiling caps how far latency can drift upward before being trimmed.
+    /// How much audio should still be buffered after a read at the worst
+    /// moment: the scheduling jitter the capture buffer survives.
     /// </summary>
-    private (int Target, int Ceiling) DriftBounds =>
-        (OutputLatencyMs + CaptureLatencyMs + 10, OutputLatencyMs + CaptureLatencyMs + 60);
+    private int BufferTargetMs => latencyMode is "Low" or "Lowest" ? 10 : 15;
 
     /// <summary>Estimated mouth-to-output latency in ms, for display.</summary>
     public int EstimatedLatencyMs
@@ -184,10 +181,7 @@ public class AudioEngine : IDisposable
         };
 
         // Keep mouth-to-output latency bounded despite mic/output clock drift.
-        var (driftTarget, driftCeiling) = DriftBounds;
-        ISampleProvider mic = new DriftCompensatingSampleProvider(micBuffer, driftTarget, driftCeiling);
-        if (mic.WaveFormat.SampleRate != SampleRate)
-            mic = new WdlResamplingSampleProvider(mic, SampleRate);
+        ISampleProvider mic = new BufferedResamplingSampleProvider(micBuffer, SampleRate, BufferTargetMs);
         aiDenoise = new RnNoiseSampleProvider(mic);
         denoise = new NoiseSuppressionSampleProvider(aiDenoise) { ReductionDb = denoiseStrengthDb };
         ApplyDenoise();
@@ -333,11 +327,10 @@ public class AudioEngine : IDisposable
             return;
 
         // The monitor device has its own clock too, so guard both taps against drift.
-        var (target, ceiling) = DriftBounds;
         monitorVoiceVolume = new VolumeSampleProvider(
-            new DriftCompensatingSampleProvider(monitorVoiceBuffer, target, ceiling)) { Volume = monitorVoice };
+            new BufferedResamplingSampleProvider(monitorVoiceBuffer, SampleRate, BufferTargetMs)) { Volume = monitorVoice };
         monitorSoundVolume = new VolumeSampleProvider(
-            new DriftCompensatingSampleProvider(monitorSoundBuffer, target, ceiling)) { Volume = monitorSound };
+            new BufferedResamplingSampleProvider(monitorSoundBuffer, SampleRate, BufferTargetMs)) { Volume = monitorSound };
 
         var monitorMixer = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, Channels))
         {
@@ -568,7 +561,7 @@ public class AudioEngine : IDisposable
 
         ISampleProvider clip = reader;
         if (clip.WaveFormat.SampleRate != SampleRate)
-            clip = new WdlResamplingSampleProvider(clip, SampleRate);
+            clip = new SincResamplingSampleProvider(clip, SampleRate);
         if (clip.WaveFormat.Channels == 1)
             clip = new MonoToStereoSampleProvider(clip);
         if (loop)

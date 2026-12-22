@@ -4,55 +4,9 @@ using Xunit;
 
 namespace MicFX.Tests;
 
-/// <summary>Drift compensation, input selection, loop guard, silence detection.</summary>
+/// <summary>Input selection, loop guard, silence detection.</summary>
 public class RoutingTests
 {
-    [Fact]
-    public void Drift_KeepsBacklogBounded_WhenMicRunsFast()
-    {
-        var fmt = new WaveFormat(48000, 16, 2);
-        var buffer = new BufferedWaveProvider(fmt) { BufferDuration = TimeSpan.FromSeconds(2), DiscardOnBufferOverflow = true };
-        var drift = new DriftCompensatingSampleProvider(buffer, targetMs: 40, ceilingMs: 140);
-        var rng = new Random(1);
-        var chunk = new byte[512 * 4];
-        var outBuf = new float[960];
-        double pending = 0, maxMs = 0;
-        for (int i = 0; i < 60000; i++) // 600 s at 10 ms steps, producer 0.3% fast
-        {
-            pending += 480 * 1.003;
-            int push = (int)pending; pending -= push;
-            rng.NextBytes(chunk.AsSpan(0, push * 4));
-            buffer.AddSamples(chunk, 0, push * 4);
-            drift.Read(outBuf, 0, outBuf.Length);
-            if (i > 100) maxMs = Math.Max(maxMs, buffer.BufferedBytes / (double)fmt.AverageBytesPerSecond * 1000);
-        }
-        Assert.True(drift.Corrections > 0);
-        Assert.True(maxMs <= 145, $"backlog reached {maxMs:F0} ms");
-    }
-
-    [Fact]
-    public void Drift_CorrectionNeverInsertsSilence()
-    {
-        var fmt = new WaveFormat(48000, 16, 2);
-        var buffer = new BufferedWaveProvider(fmt) { BufferDuration = TimeSpan.FromSeconds(2), DiscardOnBufferOverflow = true };
-        var drift = new DriftCompensatingSampleProvider(buffer, targetMs: 40, ceilingMs: 90); // "Lowest" bounds
-        var chunk = new byte[512 * 4];
-        for (int i = 0; i < chunk.Length; i += 2) { chunk[i] = 0xE8; chunk[i + 1] = 0x03; } // constant non-zero
-        var outBuf = new float[960];
-        double pending = 0;
-        int zeros = 0;
-        for (int i = 0; i < 20000; i++)
-        {
-            pending += 480 * 1.003;
-            int push = (int)pending; pending -= push;
-            buffer.AddSamples(chunk, 0, push * 4);
-            int read = drift.Read(outBuf, 0, outBuf.Length);
-            if (i > 50) zeros += outBuf.Take(read).Count(v => v == 0f);
-        }
-        Assert.True(drift.Corrections > 0);
-        Assert.Equal(0, zeros);
-    }
-
     [Theory]
     [InlineData(false, new[] { "desk", "quest" }, "desk")]   // VD mic present but idle
     [InlineData(true, new[] { "desk", "quest" }, "quest")]   // carrying audio -> switch
