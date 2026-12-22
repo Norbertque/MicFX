@@ -245,7 +245,7 @@ public partial class MainWindow
         if ((sender as MenuItem)?.Tag is not SoundTile tile) return;
         // Stop it first: a playing clip keeps its file open.
         foreach (var (handle, _) in playingClips.Where(c => c.Tile == tile).ToList())
-            engine.StopClip(handle);
+            engine.StopClip(handle, waitForFile: true);
         sounds.Remove(tile);
         ReleaseCopy(tile.Path);
         RefreshTileIndexes();

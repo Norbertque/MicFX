@@ -13,7 +13,7 @@ public readonly record struct LevelReport(float InputDb, float OutputDb, bool In
 ///   mic capture → resample to the output's clock → mono, low cut → noise suppression
 ///     → gain → meter → gate → AI voice → EQ → spectrum tap → leveler → stereo → tee ─┐
 ///                                                                                    ├→ master → limiter → meter → output
-///   soundboard clips → sub-mixer → soundboard volume → tee ──────────────────────────┘
+///   soundboard clips (ClipPlayer) → soundboard volume → tee ─────────────────────────┘
 ///
 /// The two tees feed the monitor output through independent volume controls,
 /// so the user can hear the soundboard loudly while keeping their own voice
@@ -40,7 +40,6 @@ public class AudioEngine : IDisposable
     private BufferedResamplingSampleProvider? micReader;
     private BufferedWaveProvider? monitorVoiceBuffer;
     private BufferedWaveProvider? monitorSoundBuffer;
-    private MixingSampleProvider? soundMixer;
 
     private VolumeSampleProvider? micVolume;
     private VolumeSampleProvider? soundboardVolume;
@@ -57,9 +56,8 @@ public class AudioEngine : IDisposable
     private TeeSampleProvider? voiceTee;
     private TeeSampleProvider? soundTee;
 
-    // StartPosition: where playback began (after a skipped lead-in), for progress.
-    private readonly List<(ISampleProvider Tail, AudioFileReader Reader, long StartPosition)> activeClips = new();
-    private readonly object clipLock = new();
+    // Outlives the graph: every Start() plugs it in again.
+    private readonly ClipPlayer clips = new();
 
     // Last known parameters, applied on the next Start() when the graph is down.
     private float micGain = 1f;
@@ -149,8 +147,15 @@ public class AudioEngine : IDisposable
     /// </summary>
     public event Action<LevelReport>? LevelsAvailable;
 
-    /// <summary>Raised (from the audio thread) when a soundboard clip finishes or is stopped.</summary>
-    public event Action<object>? ClipEnded;
+    /// <summary>
+    /// Raised once per soundboard clip, when it finishes or is stopped (from
+    /// ClipPlayer's feeder thread or the thread that stopped it).
+    /// </summary>
+    public event Action<object>? ClipEnded
+    {
+        add => clips.ClipEnded += value;
+        remove => clips.ClipEnded -= value;
+    }
 
     /// <summary>
     /// Raised when the monitor device stops on its own: switched off,
@@ -227,12 +232,7 @@ public class AudioEngine : IDisposable
         compressor = new CompressorSampleProvider(spectrumTap) { Enabled = compEnabled };
         compressor.SetAmount(compAmount);
 
-        soundMixer = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, Channels))
-        {
-            ReadFully = true
-        };
-        soundMixer.MixerInputEnded += OnClipEnded;
-        soundboardVolume = new VolumeSampleProvider(soundMixer) { Volume = soundVol };
+        soundboardVolume = new VolumeSampleProvider(clips) { Volume = soundVol };
 
         // Separate monitor taps for voice and soundboard, so each can have its
         // own level in the user's headphones.
@@ -419,12 +419,10 @@ public class AudioEngine : IDisposable
         capture?.Dispose();
         capture = null;
         oldOutput?.Dispose();
-        if (soundMixer != null) soundMixer.MixerInputEnded -= OnClipEnded;
         micBuffer = null;
         micReader = null;
         monitorVoiceBuffer = null;
         monitorSoundBuffer = null;
-        soundMixer = null;
         micVolume = null;
         soundboardVolume = null;
         masterVolume = null;
@@ -595,105 +593,40 @@ public class AudioEngine : IDisposable
 
     // ---------- soundboard ----------
 
-    /// <summary>Starts a clip into the mic mix. Returns an opaque handle usable with StopClip.</summary>
     /// <summary>
     /// Starts a clip in the soundboard mix. <paramref name="startSeconds"/>
     /// skips a silent lead-in; loops return to that point. Returns a handle
-    /// for StopClip/ClipProgress.
+    /// for StopClip/ClipProgress, or null while the engine is stopped.
     /// </summary>
     public object? PlayClip(string path, float volume, bool loop, double startSeconds = 0)
     {
-        if (!IsRunning || soundMixer == null) return null;
+        if (!IsRunning) return null;
 
-        var reader = new AudioFileReader(path);
-        if (reader.WaveFormat.Channels > 2)
+        // Opened here, so a file that can't be played is reported to the caller.
+        var source = new FileClipSource(path, startSeconds);
+        if (source.WaveFormat.Channels > 2)
         {
-            reader.Dispose();
+            source.Dispose();
             throw new NotSupportedException("Only mono/stereo audio files are supported.");
         }
-        if (startSeconds > 0 && startSeconds < reader.TotalTime.TotalSeconds)
-            reader.CurrentTime = TimeSpan.FromSeconds(startSeconds);
-        long startPosition = reader.Position;
-
-        ISampleProvider clip = reader;
-        if (clip.WaveFormat.SampleRate != SampleRate)
-            clip = new SincResamplingSampleProvider(clip, SampleRate);
-        if (clip.WaveFormat.Channels == 1)
-            clip = new MonoToStereoSampleProvider(clip);
-        if (loop)
-            clip = new LoopingSampleProvider(clip, reader, startPosition);
-        var tail = new VolumeSampleProvider(clip) { Volume = volume };
-
-        lock (clipLock)
-            activeClips.Add((tail, reader, startPosition));
-        soundMixer.AddMixerInput((ISampleProvider)tail);
-        return tail;
-    }
-
-    /// <summary>Stops one clip previously started with PlayClip.</summary>
-    public void StopClip(object handle)
-    {
-        if (handle is not ISampleProvider tail) return;
-        try { soundMixer?.RemoveMixerInput(tail); } catch { }
-        lock (clipLock)
-        {
-            int index = activeClips.FindIndex(c => ReferenceEquals(c.Tail, tail));
-            if (index >= 0)
-            {
-                activeClips[index].Reader.Dispose();
-                activeClips.RemoveAt(index);
-            }
-        }
-        ClipEnded?.Invoke(handle);
-    }
-
-    private void OnClipEnded(object? sender, SampleProviderEventArgs e)
-    {
-        lock (clipLock)
-        {
-            int index = activeClips.FindIndex(c => ReferenceEquals(c.Tail, e.SampleProvider));
-            if (index >= 0)
-            {
-                activeClips[index].Reader.Dispose();
-                activeClips.RemoveAt(index);
-            }
-        }
-        ClipEnded?.Invoke(e.SampleProvider);
-    }
-
-    public void StopAllClips()
-    {
-        List<(ISampleProvider Tail, AudioFileReader Reader, long StartPosition)> stopped;
-        soundMixer?.RemoveAllMixerInputs();
-        lock (clipLock)
-        {
-            stopped = new List<(ISampleProvider, AudioFileReader, long)>(activeClips);
-            foreach (var clip in activeClips)
-                clip.Reader.Dispose();
-            activeClips.Clear();
-        }
-        foreach (var clip in stopped)
-            ClipEnded?.Invoke(clip.Tail);
+        return clips.Play(source, volume, loop);
     }
 
     /// <summary>
-    /// How far a playing clip has got, 0..1 (from where it started; loops
-    /// wrap around), or null once it has ended. The reader runs slightly ahead
-    /// of what is audible, which doesn't matter for a progress bar.
+    /// Stops one clip previously started with PlayClip. With
+    /// <paramref name="waitForFile"/> it returns once the clip's file is
+    /// closed (or after a second), for a caller that wants to delete it.
     /// </summary>
-    public double? ClipProgress(object handle)
-    {
-        lock (clipLock)
-        {
-            foreach (var (tail, reader, start) in activeClips)
-            {
-                if (!ReferenceEquals(tail, handle)) continue;
-                long span = reader.Length - start;
-                return span > 0 ? Math.Clamp((double)(reader.Position - start) / span, 0, 1) : 1;
-            }
-        }
-        return null;
-    }
+    public void StopClip(object handle, bool waitForFile = false) =>
+        clips.Stop(handle, waitForFile ? TimeSpan.FromSeconds(1) : TimeSpan.Zero);
+
+    public void StopAllClips() => clips.StopAll();
+
+    /// <summary>
+    /// How much of a playing clip has been played, 0..1 (from where it
+    /// started; loops wrap around), or null once it has ended.
+    /// </summary>
+    public double? ClipProgress(object handle) => clips.Progress(handle);
 
     /// <summary>
     /// Plays a clip to the monitor/default device only — never into the mic
@@ -767,40 +700,6 @@ public class AudioEngine : IDisposable
     {
         Stop();
         StopPreview();
-    }
-}
-
-/// <summary>Restarts its file reader whenever the chain runs dry, forever.</summary>
-internal class LoopingSampleProvider : ISampleProvider
-{
-    private readonly ISampleProvider source;
-    private readonly AudioFileReader reader;
-    private readonly long loopStart;
-
-    public WaveFormat WaveFormat => source.WaveFormat;
-
-    /// <param name="loopStart">Reader position each loop starts from (after a skipped lead-in).</param>
-    public LoopingSampleProvider(ISampleProvider source, AudioFileReader reader, long loopStart = 0)
-    {
-        this.source = source;
-        this.reader = reader;
-        this.loopStart = loopStart;
-    }
-
-    public int Read(float[] buffer, int offset, int count)
-    {
-        int total = 0;
-        while (total < count)
-        {
-            int n = source.Read(buffer, offset + total, count - total);
-            if (n == 0)
-            {
-                if (reader.Position == loopStart) break; // nothing left to play — don't spin
-                reader.Position = loopStart;
-                continue;
-            }
-            total += n;
-        }
-        return total;
+        clips.Dispose();
     }
 }
