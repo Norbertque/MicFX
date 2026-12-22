@@ -13,8 +13,8 @@ The binaries are unsigned, so SmartScreen may warn on first run
   of the voice and removes a little more noise. Measured on 6 voices in
   keyboard, mouse, vacuum and fan noise with SIGMOS, which predicts how
   listeners rate a recording from 1 to 5, 1.13.0 first: voice 3.48 and 4.03,
-  noise 4.02 and 4.45, dropouts in the voice 3.81 and 4.31, overall 3.10 and
-  3.55. Settings and profiles that used AI switch to it by themselves.
+  noise 4.02 and 4.47, dropouts in the voice 3.81 and 4.31, overall 3.10 and
+  3.53. Settings and profiles that used AI switch to it by themselves.
 - It costs 10 ms more delay and more CPU: about 6% of a 2.1 GHz core for the
   whole chain, 2.7% before.
 - It takes laughter and screams for noise more easily than the old engine, so
@@ -26,7 +26,7 @@ The binaries are unsigned, so SmartScreen may warn on first run
   in noise around speech with AI (best), 8% before. It keeps 99% of the speech.
 - Spectral mode no longer takes soft sounds such as m, s and f for noise, and
   follows noise that changes while you speak. In loud vacuum and fan noise it
-  cuts 1% and 8% of the voice too far, 32% and 19% before.
+  cuts 2% and 8% of the voice too far, 32% and 19% before.
 - Voice leveler: loud syllables no longer crackle. The old one folded peaks
   over when a syllable got loud quickly; the new one looks 5 ms ahead and turns
   down in time.
