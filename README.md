@@ -262,6 +262,7 @@ src/MicFX/
     AudioDevices.cs              WASAPI endpoint enumeration and input selection
     DeviceWatcher.cs             endpoint add/remove notifications for auto-switching
     BufferedResamplingSampleProvider.cs  capture buffer between two device clocks
+    VoiceInputSampleProvider.cs  80 Hz low cut, stereo microphone to mono
     SincResampler.cs             streaming sample-rate converter
     RnNoiseSampleProvider.cs     RNNoise (ML) denoiser, strength blend, P/Invoke wrapper
     VoiceGate.cs                 speech-probability gate
