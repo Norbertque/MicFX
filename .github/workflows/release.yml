@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.13.0)'
+        description: 'Release tag (e.g. v1.14.0)'
         required: true
-        default: v1.13.0
+        default: v1.14.0
       dry_run:
         description: 'Build and test only, do not publish'
         type: boolean
@@ -61,7 +61,7 @@ jobs:
           # runtime on a user's machine — verify the entry points are exported.
           if (Get-Command objdump -ErrorAction SilentlyContinue) {
             $exports = objdump -p src/MicFX/native/rnnoise.dll | Out-String
-            foreach ($fn in 'rnnoise_create', 'rnnoise_destroy', 'rnnoise_process_frame') {
+            foreach ($fn in 'rnnoise_create', 'rnnoise_init', 'rnnoise_destroy', 'rnnoise_process_frame') {
               if ($exports -notmatch $fn) { throw "rnnoise.dll is missing the $fn export" }
             }
           } else {

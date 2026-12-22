@@ -1,38 +1,52 @@
 # MicFX
 
 Real-time microphone processing for Windows: EQ, noise suppression, noise
-gate, compressor, an AI voice changer and a soundboard on a single mic input.
+gate, voice leveler, an AI voice changer and a soundboard on a single mic
+input.
 The processed signal is routed to a virtual audio device so other
 applications (Discord, OBS, games) can use it as their microphone.
 
 Pipeline (WASAPI shared mode, 48 kHz float):
 
 ```
-mic -> gain -> noise suppression -> gate -> AI voice -> EQ -> compressor
-    -> (+ soundboard) -> master volume -> output device (virtual cable)
+mic -> mono, 80 Hz low cut -> noise suppression -> gain -> gate -> AI voice
+    -> EQ -> leveler -> (+ soundboard) -> master volume -> limiter
+    -> output device (virtual cable)
 ```
 
 ## Features
 
 - Graphic EQ with adjustable band count (10-20, log-spaced 31 Hz-16 kHz,
   +/-15 dB), presets, live spectrum display behind the sliders
-- Noise suppression with two engines: AI (RNNoise 0.2, a recurrent neural
-  network that removes everything that is not voice, including keyboard
-  clicks) and spectral (STFT with decision-directed Wiener gains, for steady
-  noise, without the "musical noise" artifacts). Both have a strength
-  control. Applied to the mic before the soundboard is mixed in, so clips are
-  never affected
+- Noise suppression with three engines:
+  - AI (best): DeepFilterNet3, a neural network that removes everything that
+    is not voice, including keyboard clicks, and keeps the voice natural.
+    RNNoise runs next to it as a second opinion, so that laughter and shouting
+    are not taken for noise. 30 ms delay
+  - AI light: RNNoise 0.2 alone, a smaller network that needs about a quarter
+    of the CPU time. 20 ms delay
+  - Spectral: for steady noise such as fans and hum, without a neural network
+    (STFT with decision-directed Wiener gains and a noise estimate per
+    frequency). 5 ms delay
+
+  Each has a strength control. Applied to the mic before the soundboard is
+  mixed in, so clips are never affected
 - Optional voice gate that silences the mic between phrases using the AI
   engine's speech detection, so loud non-voice sounds do not open it
-- Noise gate with adjustable threshold
+- Noise gate with adjustable threshold, which turns the mic down by 30 dB
+- Microphones at other rates than 48 kHz are converted with a sinc resampler
+  that is flat to 18 kHz and also follows the small speed difference between
+  the mic's clock and the output's, so no gaps build up. Stereo mics become
+  one voice channel. When a mic sends less than 44.1 kHz, as Bluetooth
+  headsets do, the status line says so
 - AI voice: speaks with the voice of an RVC voice model you load (see
   [AI voice](#ai-voice)), with pitch and index controls and three quality
   settings, on an NVIDIA GPU (CUDA) or the CPU. Adds a fixed delay of about
   150, 210 or 310 ms (settings menu, plus 30 or 60 ms at higher quality);
   when the computer cannot keep up, the voice fades to silence and a warning
   shows instead of stuttering or drifting later
-- Compressor ("voice leveler") with automatic make-up gain, which lifts the
-  voice but not the silence between words
+- Voice leveler (a compressor with 5 ms lookahead and automatic make-up gain),
+  which lifts the voice but not the silence between words
 - Soundboard mixed into the mic stream: per-clip volume, loop mode, custom
   global hotkeys (Ctrl+Alt+1..9 by default, Ctrl+Alt+0 stops everything),
   headphone-only preview, progress bars on playing clips. Add clips with the
@@ -63,14 +77,14 @@ mic -> gain -> noise suppression -> gate -> AI voice -> EQ -> compressor
   monitor, so voice plus a loud clip cannot distort or blast your ears
 - Soundboard loudness matching: each clip is measured once (ITU-R BS.1770)
   and played at a similar loudness, with per-clip volume on top
-- Light on the CPU: the full chain with AI noise suppression, a 20-band EQ
-  and the leveler uses about 2.7% of one 2.1 GHz CPU core for a mono mic.
-  The audio threads run in Windows' real-time "Pro Audio" class (MMCSS), so
-  a busy game is less likely to cause dropouts
-- Latency modes in the settings menu: Normal (~90 ms mouth-to-app, safest),
-  Low (smaller buffers), Lowest (additionally opens the mic in WASAPI
-  exclusive mode, bypassing the Windows audio engine; falls back to shared
-  if the device refuses)
+- Light on the CPU: the full chain with AI (best) noise suppression, a 20-band
+  EQ and the leveler uses about 6% of one 2.1 GHz CPU core, with AI light
+  about 2%. The audio threads run in Windows' real-time "Pro Audio"
+  class (MMCSS), so a busy game is less likely to cause dropouts
+- Latency modes in the settings menu: Normal (about 115 ms mouth-to-app with
+  AI (best), 90 ms with spectral; safest), Low (smaller buffers), Lowest
+  (additionally opens the mic in WASAPI exclusive mode, bypassing the Windows
+  audio engine; falls back to shared if the device refuses)
 - Closing the window minimizes to the system tray; optional start with
   Windows (minimized)
 - In-app auto-update from GitHub releases, checked at startup or on demand
@@ -99,6 +113,13 @@ processed signal:
 | Discord | Settings > Voice & Video > Input Device > CABLE Output |
 | OBS | Audio Input Capture source > CABLE Output |
 | Other | Set CABLE Output as default recording device in Windows Sound settings |
+
+5. Switch off the voice processing of the application itself, or your voice is
+   processed twice and sounds dull or choppy. In Discord's Voice & Video
+   settings that is noise suppression (Krisp), echo cancellation and automatic
+   gain control. If you use speakers instead of headphones, keep echo
+   cancellation on. In Windows, set the microphone's "Audio enhancements" to
+   Off (Settings > System > Sound > your microphone).
 
 ## AI voice
 
@@ -206,9 +227,10 @@ dotnet run --project src/MicFX
 
 `publish.cmd` produces a self-contained single-file `dist\MicFX.exe`.
 
-Tests cover the DSP (suppression, gate, limiter, loudness meter against EBU
-Tech 3341 cases, drift compensation, input selection), clip lead-in
-detection and the clip library:
+Tests cover the DSP (suppression, gates, leveler, EQ, limiter, loudness meter
+against EBU Tech 3341 cases, resampling between drifting clocks, input
+selection), clip lead-in detection and the clip library. DeepFilterNet3 is
+compared with the published model's own output:
 
 ```
 dotnet test tests/MicFX.Tests
@@ -244,6 +266,8 @@ The helper models are made by `tools/export_contentvec.py` and
 | "Error: ... device in use" on Start | Another application holds the device in exclusive mode. Disable exclusive mode in the device's sound settings or close the other application. |
 | Discord hears nothing | Check MicFX output is CABLE Input, Discord input is CABLE Output, and the engine is running (meters move when you talk). |
 | Crackling or dropouts | Switch the latency setting back to Normal in the settings menu, or close CPU-heavy applications. |
+| Voice sounds dull | With a Bluetooth headset, the mic only sends telephone quality (8 or 16 kHz) while it is in use; the status line says so. Use another mic, or the headset's cable or USB dongle. Otherwise try the EQ presets Bright & Clear or Cut The Mud. |
+| Voice sounds processed or choppy | Switch off the noise suppression, echo cancellation and gain control of Discord (see [Setup](#setup), step 5), or lower the strength of MicFX's noise suppression. |
 | Hotkeys do not fire | Another application (or another tile) owns the combination; the tile shows a ⚠ with the reason in its tooltip. Assign a different one per clip (right-click, Edit). |
 | Can't type ~ ^ ` or other AltGr characters | A Ctrl+Alt hotkey uses the same keys (Windows treats Ctrl+Alt as AltGr). Tiles that block a character show a ⚠; give them another key. |
 | Callers hear an echo of themselves | Disable "Listen in headphones", or make sure the monitor device is headphones rather than speakers. |
@@ -264,13 +288,16 @@ src/MicFX/
     BufferedResamplingSampleProvider.cs  capture buffer between two device clocks
     VoiceInputSampleProvider.cs  80 Hz low cut, stereo microphone to mono
     SincResampler.cs             streaming sample-rate converter
-    RnNoiseSampleProvider.cs     RNNoise (ML) denoiser, strength blend, P/Invoke wrapper
-    VoiceGate.cs                 speech-probability gate
+    AiDenoiseSampleProvider.cs   AI noise suppression: engine switch, strength blend
+    DeepFilterNet*.cs            DeepFilterNet3 in C#, its weights are in Assets/dfn3.bin
+    RealFft960.cs                the Fourier transform it uses
+    RnNoiseDenoiser.cs           RNNoise, P/Invoke wrapper
+    VoiceGate.cs                 speech-score gate
     PeakLimiterSampleProvider.cs lookahead safety limiter
     LoudnessMeter.cs             BS.1770 integrated loudness for clip matching
     NoiseSuppressionSampleProvider.cs  spectral denoiser
     NoiseGateSampleProvider.cs   gate with hysteresis and hold
-    CompressorSampleProvider.cs  compressor with auto make-up
+    CompressorSampleProvider.cs  voice leveler with auto make-up
     EqualizerSampleProvider.cs   10-20 band biquad peaking EQ
     SpectrumTapSampleProvider.cs sample window for the spectrum display
     TeeSampleProvider.cs         split-off for self-monitoring
@@ -302,15 +329,18 @@ src/MicFX/
   App.xaml                       theme
 installer/MicFX.iss              Inno Setup script (built in CI)
 tests/MicFX.Tests/               xUnit tests for the audio code, the AI voice and the clip library
-tools/                           convert_rvc.py (voice models), helper model exports, test models
+tools/                           convert_rvc.py (voice models), export_dfn3.py (packs the
+                                 DeepFilterNet3 weights), helper model exports, test models
 ```
 
 ## Credits
 
-Uses [NAudio](https://github.com/naudio/NAudio) (MIT) and
-[RNNoise](https://github.com/xiph/rnnoise) (BSD-3-Clause, compiled from the
+Uses [NAudio](https://github.com/naudio/NAudio) (MIT), the weights of
+[DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) (MIT or Apache-2.0)
+and [RNNoise](https://github.com/xiph/rnnoise) (BSD-3-Clause, compiled from the
 pinned official source during the release build; local dev builds without the
-native library fall back to the spectral suppressor). Their licenses, and the
+native library do not have AI light, and AI (best) then cuts laughter more
+often). Their licenses, and the
 .NET runtime's, are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt),
 which ships with every download and is shown in the app under Settings >
 About. VB-Audio Virtual Cable is donationware by VB-Audio Software.
