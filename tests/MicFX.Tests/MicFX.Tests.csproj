@@ -30,10 +30,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="Fixtures/*.onnx;Fixtures/*.index;Fixtures/*.f32" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures/*.onnx;Fixtures/*.index;Fixtures/*.f32;Fixtures/*.s16" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="../../src/MicFX/Assets/dfn3.bin" LogicalName="MicFX.dfn3.bin" />
     <EmbeddedResource Include="$(RnNoiseLib)" Condition="Exists('$(RnNoiseLib)')" LogicalName="MicFX.rnnoise.dll" />
   </ItemGroup>
 

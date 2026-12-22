@@ -37,6 +37,44 @@ internal static class TestSignals
         return f;
     }
 
+    /// <summary>16-bit samples as float, -1..1.</summary>
+    public static float[] ReadS16(string path)
+    {
+        var bytes = File.ReadAllBytes(path);
+        var f = new float[bytes.Length / 2];
+        for (int i = 0; i < f.Length; i++) f[i] = BitConverter.ToInt16(bytes, 2 * i) / 32768f;
+        return f;
+    }
+
+    public static string Fixture(string name) => Path.Combine(AppContext.BaseDirectory, "Fixtures", name);
+
+    /// <summary>Quiet low-passed noise, shaped like fan / AC rumble; about -36 dBFS.</summary>
+    public static float[] FanNoise(int samples, int seed = 7)
+    {
+        var rng = new Random(seed);
+        float lp = 0f;
+        var x = new float[samples];
+        for (int i = 0; i < samples; i++)
+        {
+            lp = 0.92f * lp + 0.08f * (float)(rng.NextDouble() * 2 - 1);
+            x[i] = lp * 0.1f;
+        }
+        return x;
+    }
+
+    /// <summary>Level of the difference to a reference relative to the reference, in dB.</summary>
+    public static double DifferenceDb(ReadOnlySpan<float> x, ReadOnlySpan<float> reference)
+    {
+        double difference = 0, power = 0;
+        for (int i = 0; i < reference.Length; i++)
+        {
+            double d = x[i] - reference[i];
+            difference += d * d;
+            power += (double)reference[i] * reference[i];
+        }
+        return 10 * Math.Log10(difference / power + 1e-20);
+    }
+
     public static double RmsDb(ReadOnlySpan<float> x)
     {
         double sum = 0;

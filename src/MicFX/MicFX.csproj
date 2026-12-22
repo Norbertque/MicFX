@@ -42,6 +42,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- DeepFilterNet3 weights for the noise suppression, made by tools/export_dfn3.py. -->
+    <EmbeddedResource Include="Assets/dfn3.bin" LogicalName="MicFX.dfn3.bin" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Built from pinned xiph/rnnoise source by the release workflow and
          embedded, because every distribution form (single-file exe, installer)
          ships MicFX.exe alone — a loose DLL beside it would not travel.
