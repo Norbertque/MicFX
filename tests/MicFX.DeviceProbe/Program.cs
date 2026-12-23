@@ -82,7 +82,9 @@ void Compare()
         Check(old.Format.Equals(own.Format), $"{own.Name}: same format ({own.Format})");
         var (same, compared, laterMs) = old.CompareWith(own);
         Check(compared > 8 * 48000 && same == compared, $"{own.Name}: {same} of {compared} frames are identical to {old.Name}");
-        Check(Math.Abs(laterMs) < 3, $"{own.Name}: arrives {laterMs:+0.00;-0.00} ms later; {own.Packets} packets, {old.Packets} before");
+        // The polled ones look every 250 ms, each by its own clock.
+        double limitMs = own.Name.Contains("polled") ? 250 : 3;
+        Check(Math.Abs(laterMs) < limitMs, $"{own.Name}: arrives {laterMs:+0.00;-0.00} ms later; {own.Packets} packets, {old.Packets} before");
         Check(own.Error == null, $"{own.Name}: ended without an error ({own.Error?.Message})");
         Console.WriteLine($"      {own.Name}: Stop took {own.StopMs} ms, {old.StopMs} ms before");
     }
