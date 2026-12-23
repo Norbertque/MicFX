@@ -294,7 +294,7 @@ public partial class MainWindow
             captureWatchdog.Reset();
         }
         // Exclusive access is refused while anyone else has the mic open, the probe included.
-        if (CurrentLatencyMode() == "Lowest" && probe.IsWatching(mic.Id)) probe.Stop(wait: true);
+        if (CurrentLatencyMode() == "Lowest" && probe.IsWatching(mic.Id)) probe.Stop();
 
         try
         {
@@ -312,12 +312,12 @@ public partial class MainWindow
         catch (Exception ex)
         {
             engine.Stop();
-            startError = ex is NotSupportedException ? null : ex.Message;
+            startError = ex is NotSupportedException ? null : AudioDevices.Describe(ex);
             waitingForMic = false;
             activeInputId = null;
             btnStartStop.Content = "Start";
             SetStatusDot("error");
-            txtStatus.Text = "Error: " + ex.Message;
+            txtStatus.Text = "Error: " + AudioDevices.Describe(ex);
         }
     }
 
@@ -486,7 +486,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             nextMonitorAttempt = DateTime.UtcNow + MonitorRetryAfterError;
-            txtStatus.Text = "Monitor error: " + ex.Message;
+            txtStatus.Text = "Monitor error: " + AudioDevices.Describe(ex);
         }
     }
 
@@ -522,7 +522,7 @@ public partial class MainWindow
         if (!engine.IsRunning || !engine.OutputLost) return; // already restarted for another reason
         if (DateTime.UtcNow - lastOutputRestart < RestartGuard)
         {
-            RetryLater("the output device keeps failing. " + ex.Message);
+            RetryLater("the output device keeps failing. " + AudioDevices.Describe(ex));
             return;
         }
         lastOutputRestart = DateTime.UtcNow;
@@ -552,7 +552,7 @@ public partial class MainWindow
         }
         else if (DateTime.UtcNow - lastCaptureRestart < RestartGuard)
         {
-            RetryLater(ex.Message);
+            RetryLater(AudioDevices.Describe(ex));
             return;
         }
         lastCaptureRestart = DateTime.UtcNow;

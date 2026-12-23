@@ -47,6 +47,13 @@ public static class AudioDevices
         }
     }
 
+    /// <summary>What to tell the user about a failed device, where Windows itself only has a number.</summary>
+    public static string Describe(Exception ex) => unchecked((uint)ex.HResult) switch
+    {
+        0x88890010 => "the Windows audio service is not running",
+        _ => ex.Message
+    };
+
     public const string NotConnectedSuffix = " (not connected)";
 
     /// <summary>

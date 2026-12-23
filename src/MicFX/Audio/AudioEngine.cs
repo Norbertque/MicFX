@@ -314,7 +314,7 @@ public class AudioEngine : IDisposable
     {
         if (latencyMode == "Lowest" && StartExclusiveCapture(device) is { } exclusive) return exclusive;
 
-        var shared = new WasapiCapture(device, true, CaptureLatencyMs);
+        var shared = new SharedCapture(device, CaptureLatencyMs);
         shared.RecordingStopped += OnRecordingStopped;
         shared.StartRecording();
         return shared;

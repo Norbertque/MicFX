@@ -15,7 +15,7 @@ namespace MicFX.Audio;
 /// would never end and never let go of the mic. So this follows Microsoft's
 /// pattern for exclusive streams: one buffer for each event.
 /// </summary>
-public sealed class ExclusiveCapture : IWaveIn
+public sealed class ExclusiveCapture : CaptureStream
 {
     /// <summary>Another app holds the device in exclusive mode.</summary>
     public const int DeviceInUse = unchecked((int)0x8889000A);
@@ -24,28 +24,11 @@ public sealed class ExclusiveCapture : IWaveIn
     private const int BufferSizeNotAligned = unchecked((int)0x88890019);
     private const int BufferError = unchecked((int)0x88890018);
 
-    private const long TicksPerMs = 10_000; // WASAPI counts in 100 ns
     private const int WaitMs = 200;
 
     private readonly MMDevice device;
     private readonly int bufferMs;
-    private readonly SynchronizationContext? context = SynchronizationContext.Current;
-    private readonly AutoResetEvent ready = new(false);
     private AudioClient? client;
-    private Thread? thread;
-    private volatile bool stopping;
-    private bool disposed;
-
-    public WaveFormat WaveFormat { get; set; }
-
-    /// <summary>Raised on the capture thread.</summary>
-    public event EventHandler<WaveInEventArgs>? DataAvailable;
-
-    /// <summary>
-    /// Raised when the stream has ended, with the exception if it failed. Like
-    /// NAudio's classes, on the SynchronizationContext it was created on.
-    /// </summary>
-    public event EventHandler<StoppedEventArgs>? RecordingStopped;
 
     public ExclusiveCapture(MMDevice device, WaveFormat format, int bufferMs)
     {
@@ -55,40 +38,23 @@ public sealed class ExclusiveCapture : IWaveIn
     }
 
     /// <summary>Throws when the device does not allow exclusive mode, is in use, or does not know the format.</summary>
-    public void StartRecording()
+    protected override void Open()
     {
-        if (client != null) throw new InvalidOperationException("Already started.");
-        client = Open();
-        thread = new Thread(Run) { IsBackground = true, Name = "MicFX exclusive capture" };
-        thread.Start();
-    }
-
-    private AudioClient Open()
-    {
-        var opened = device.AudioClient; // a new one each time
+        client = device.AudioClient; // a new one each time
         try
         {
-            try
-            {
-                Initialize(opened, bufferMs * TicksPerMs);
-            }
-            catch (COMException ex) when (ex.HResult == BufferSizeNotAligned)
-            {
-                // HD Audio takes only certain buffer sizes. The client knows
-                // the nearest one now, but has to be created again to use it.
-                long duration = (long)(1000.0 * TicksPerMs * opened.BufferSize / WaveFormat.SampleRate + 0.5);
-                opened.Dispose();
-                opened = device.AudioClient;
-                Initialize(opened, duration);
-            }
-            opened.SetEventHandle(ready.SafeWaitHandle.DangerousGetHandle());
-            return opened;
+            Initialize(client, bufferMs * TicksPerMs);
         }
-        catch
+        catch (COMException ex) when (ex.HResult == BufferSizeNotAligned)
         {
-            opened.Dispose();
-            throw;
+            // HD Audio takes only certain buffer sizes. The client knows
+            // the nearest one now, but has to be created again to use it.
+            long duration = (long)(1000.0 * TicksPerMs * client.BufferSize / WaveFormat.SampleRate + 0.5);
+            client.Dispose();
+            client = device.AudioClient;
+            Initialize(client, duration);
         }
+        client.SetEventHandle(Wake.SafeWaitHandle.DangerousGetHandle());
     }
 
     // With events in exclusive mode, buffer and period must be the same length.
@@ -96,72 +62,40 @@ public sealed class ExclusiveCapture : IWaveIn
         target.Initialize(AudioClientShareMode.Exclusive, AudioClientStreamFlags.EventCallback,
             duration, duration, WaveFormat, Guid.Empty);
 
-    private void Run()
+    protected override void Capture()
     {
-        Exception? failure = null;
-        var stream = client!;
-        try
+        var packets = client!.AudioCaptureClient;
+        client.Start();
+        while (!Stopping)
         {
-            var packets = stream.AudioCaptureClient;
-            int frameBytes = WaveFormat.BlockAlign;
-            var buffer = new byte[stream.BufferSize * frameBytes];
-            stream.Start();
-            while (!stopping)
+            if (!Wake.WaitOne(WaitMs))
             {
-                if (!ready.WaitOne(WaitMs))
-                {
-                    // A device that is gone sends no more events: any call says so by throwing.
-                    _ = stream.CurrentPadding;
-                    continue;
-                }
-                if (stopping) break;
-
-                IntPtr data;
-                int frames;
-                AudioClientBufferFlags flags;
-                try
-                {
-                    data = packets.GetBuffer(out frames, out flags);
-                }
-                catch (COMException ex) when (ex.HResult == BufferError)
-                {
-                    continue; // exclusive mode's way of saying that nothing is there yet
-                }
-                if (frames == 0) continue;
-                int bytes = frames * frameBytes;
-                if (buffer.Length < bytes) buffer = new byte[bytes];
-                if ((flags & AudioClientBufferFlags.Silent) != 0) Array.Clear(buffer, 0, bytes);
-                else Marshal.Copy(data, buffer, 0, bytes);
-                packets.ReleaseBuffer(frames);
-                DataAvailable?.Invoke(this, new WaveInEventArgs(buffer, bytes));
+                // A device that is gone sends no more events: any call says so by throwing.
+                _ = client.CurrentPadding;
+                continue;
             }
-        }
-        catch (Exception ex)
-        {
-            failure = ex;
-        }
-        try { stream.Stop(); } catch { /* the device may be gone */ }
+            if (Stopping) break;
 
-        var stopped = new StoppedEventArgs(failure);
-        if (context == null) RecordingStopped?.Invoke(this, stopped);
-        else context.Post(_ => RecordingStopped?.Invoke(this, stopped), null);
+            IntPtr data;
+            int frames;
+            AudioClientBufferFlags flags;
+            try
+            {
+                data = packets.GetBuffer(out frames, out flags);
+            }
+            catch (COMException ex) when (ex.HResult == BufferError)
+            {
+                continue; // exclusive mode's way of saying that nothing is there yet
+            }
+            if (frames > 0) Deliver(packets, data, frames, flags);
+        }
     }
 
-    public void StopRecording()
-    {
-        stopping = true;
-        ready.Set();
-    }
+    protected override void Halt() => client!.Stop();
 
-    public void Dispose()
+    protected override void Release()
     {
-        if (disposed) return;
-        disposed = true;
-        StopRecording();
-        thread?.Join();
-        thread = null;
         client?.Dispose();
         client = null;
-        ready.Dispose();
     }
 }

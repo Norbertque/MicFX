@@ -15,13 +15,13 @@ namespace MicFX.Audio;
 /// </summary>
 public sealed class MicActivityProbe : IDisposable
 {
-    // Windows collects this much before it is lost; NAudio looks every half of
-    // it. Four looks a second are plenty: the caller asks once a second whether
+    // Windows collects this much before it is lost; the stream looks every half
+    // of it. Four looks a second are plenty: the caller asks once a second whether
     // there was sound in the last 1.5 s, so a look 0.25 s late still counts at
     // the next question, while each look wakes a CPU core.
     private const int BufferMs = 500;
 
-    private WasapiCapture? capture;
+    private SharedCapture? capture;
     private SoundMark lastSound = new();
 
     /// <summary>When one stream last carried sound; a late callback of an old stream cannot touch the next one's.</summary>
@@ -58,7 +58,7 @@ public sealed class MicActivityProbe : IDisposable
         Stop();
         try
         {
-            var opened = new WasapiCapture(device, false, BufferMs);
+            var opened = new SharedCapture(device, BufferMs, polled: true);
             capture = opened;
             var mark = lastSound = new SoundMark();
             opened.DataAvailable += (_, e) =>
@@ -102,22 +102,14 @@ public sealed class MicActivityProbe : IDisposable
         return true;
     }
 
-    /// <param name="wait">Return only once the device is free, which can take a quarter of a second.</param>
-    public void Stop(bool wait = false)
+    /// <summary>Stops listening; the device is free when this returns.</summary>
+    public void Stop()
     {
         var old = capture;
         capture = null;
         DeviceId = null;
         lastSound = new SoundMark();
-        if (old == null) return;
-        old.StopRecording();
-        // Dispose waits for the stream's thread, which may be asleep until its
-        // next look: too long to hold up the UI without need.
-        var closed = Task.Run(() =>
-        {
-            try { old.Dispose(); } catch { /* the device may already be gone */ }
-        });
-        if (wait) closed.Wait(TimeSpan.FromSeconds(1));
+        try { old?.Dispose(); } catch { /* the device may already be gone */ }
     }
 
     public void Dispose() => Stop();
