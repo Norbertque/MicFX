@@ -54,6 +54,8 @@ internal static class AppRun
                 Console.WriteLine($"=== {cause}");
                 Machine.Break(cause);
                 WaitFor(_ => false, 6);
+                if (cause.Contains("service") && !app.HasExited)
+                    Check(last.Contains("audio service"), $"{cause}: the status line gives the reason");
                 Machine.Repair(cause);
                 var clock = Stopwatch.StartNew();
                 bool back = WaitFor(Running, 45);

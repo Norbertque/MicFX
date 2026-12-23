@@ -13,10 +13,10 @@ internal sealed class Child : IDisposable
     public bool HasExited => process.HasExited;
     public int ExitCode => process.ExitCode;
 
-    public Child(string name)
+    public Child(string name, string cause)
     {
         Name = name;
-        process = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, $"victim {name}")
+        process = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, $"victim {name} {cause}")
         {
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true
         })!;

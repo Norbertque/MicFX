@@ -41,13 +41,16 @@ internal static class Machine
 
     /// <summary>What can happen to the sound of a PC while MicFX runs.</summary>
     public static readonly string[] Causes =
-        { "service-stopped", "service-killed", "both-services-stopped", "sound-process-killed", "driver-restarted", "unplugged" };
+        { "service-stopped", "service-killed", "both-services-stopped", "sound-process-killed", "unplugged", "driver-restarted" };
+
+    /// <summary>The service stops, and stopping the stream returns an error. Not for the app: this needs a hand inside the process.</summary>
+    public const string StopFails = "service-stopped-and-stop-fails";
 
     public static void Break(string cause)
     {
         switch (cause)
         {
-            case "service-stopped": Run("net", "stop audiosrv /y"); break;
+            case "service-stopped" or StopFails: Run("net", "stop audiosrv /y"); break;
             case "service-killed": Run("taskkill", "/f /fi \"SERVICES eq audiosrv\""); break;
             case "both-services-stopped": StopAudio(endpointsToo: true); break;
             case "sound-process-killed": Run("taskkill", "/f /im audiodg.exe"); break;

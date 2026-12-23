@@ -26,8 +26,8 @@ switch (args[0])
     case "compare": Compare(); break;
     case "engine": Engine(args[1]); break;
     case "notify": Notify(); break;
-    case "crash": foreach (var cause in Machine.Causes) Crash(cause); break;
-    case "victim": Victim(args[1]); break;
+    case "crash": Crash(Machine.StopFails); foreach (var cause in Machine.Causes) Crash(cause); break;
+    case "victim": Victim(args[1], stopFails: args[2] == Machine.StopFails); break;
     case "app": failures += AppRun.Run(args[1]); break;
     default: throw new ArgumentException(args[0]);
 }
@@ -90,8 +90,9 @@ void Compare()
 
 // ---------- the crash ----------
 
-void Victim(string which)
+void Victim(string which, bool stopFails)
 {
+    if (stopFails) FailingStop.Arm(Mic());
     IWaveIn capture = which switch
     {
         "naudio" => new WasapiCapture(Mic(), true, 20),
@@ -113,7 +114,7 @@ void Victim(string which)
 void Crash(string cause)
 {
     Machine.StartAudio();
-    var victims = new[] { "naudio", "naudio-polled", "new", "new-polled" }.Select(name => new Child(name)).ToArray();
+    var victims = new[] { "naudio", "naudio-polled", "new", "new-polled" }.Select(name => new Child(name, cause)).ToArray();
     foreach (var victim in victims) Check(victim.WaitForLine("recording"), $"{victim.Name} is recording");
     Thread.Sleep(1000);
     Console.WriteLine($"=== {cause}");
@@ -126,6 +127,7 @@ void Crash(string cause)
         string end = victim.Lines.FirstOrDefault(l => l.StartsWith("stopped: ")) ?? "nothing";
         string what = $"{cause}: {victim.Name} {state}, reported {end}";
         if (victim.Name.StartsWith("new")) Check(!state.StartsWith("CRASHED") && closed && end != "nothing", what);
+        else if (cause == Machine.StopFails) Check(state.StartsWith("CRASHED"), what); // the reason for all this
         else Console.WriteLine("      " + what + (closed ? "" : ", does not close"));
         if (state.StartsWith("CRASHED"))
             foreach (var line in victim.Lines.Where(l => l.Contains("Unhandled") || l.Contains("   at "))) Console.WriteLine("        | " + line);
