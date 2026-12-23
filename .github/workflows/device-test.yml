@@ -12,18 +12,20 @@ on:
         description: 'Release to run next to the new build'
         required: true
         default: 'v1.14.1'
-      expect_crash:
-        description: 'That release is expected to crash (true up to v1.14.1)'
-        type: boolean
-        default: true
 
 permissions:
   contents: read
 
 jobs:
+  # Each on a machine of its own: they stop the same services.
   devices:
+    name: ${{ matrix.test }}
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [capture, engine, new-app, previous-app]
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
       PROBE: tests/MicFX.DeviceProbe/bin/Release/net8.0-windows/MicFX.DeviceProbe.exe
       DOTNET_NOLOGO: 1
@@ -37,20 +39,19 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Build the test program and MicFX
-        run: |
-          dotnet build tests/MicFX.DeviceProbe -c Release -v q
-          if ($LASTEXITCODE) { exit 1 }
-          dotnet publish src/MicFX/MicFX.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish -v q
-          exit $LASTEXITCODE
+      - name: Build the test program
+        run: dotnet build tests/MicFX.DeviceProbe -c Release -v q
+
+      - name: Build MicFX
+        if: matrix.test == 'new-app'
+        run: dotnet publish src/MicFX/MicFX.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o app -v q
 
       - name: Get the release to compare with
+        if: matrix.test == 'previous-app'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.compare_with }}
-        run: |
-          gh release download $env:TAG --pattern MicFX.exe --dir previous
-          exit $LASTEXITCODE
+        run: gh release download $env:TAG --pattern MicFX.exe --dir app
 
       # From the maker, not redistributed. The Windows 10 driver may not load on
       # Windows Server; the older one does.
@@ -86,53 +87,67 @@ jobs:
             if ($device.Status -eq 'OK') { break }
             $device | ForEach-Object { pnputil /remove-device $_.InstanceId }
           }
-          Restart-Service AudioEndpointBuilder -Force
+
+      # MicFX refuses to record from the cable it plays into, which it
+      # recognises by the driver's name, and here the cable is the only device
+      # there is. Only the system itself may write to these places.
+      - name: Hide that it is a cable
+        run: |
+          @'
+          Start-Transcript C:\rename.log
+          $class = 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceClasses'
+          $keys = @(Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Enum\ROOT\MEDIA\0000')
+          $keys += Get-ChildItem $class | Get-ChildItem | Where-Object PSChildName -like '*ROOT#MEDIA#0000*' | Get-ChildItem -Recurse
+          foreach ($key in $keys) {
+            foreach ($name in $key.GetValueNames()) {
+              $value = $key.GetValue($name)
+              if ($value -is [string] -and $value -like '*VB-Audio Virtual Cable*') {
+                "$($key.Name) $name = $value"
+                Set-ItemProperty -LiteralPath $key.PSPath -Name $name -Value 'Test device'
+              }
+            }
+          }
+          Stop-Transcript
+          '@ | Set-Content C:\rename.ps1
+          $action = New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\rename.ps1'
+          Register-ScheduledTask -TaskName rename -Action $action -User SYSTEM -RunLevel Highest | Out-Null
+          Start-ScheduledTask rename
+          do { Start-Sleep 1 } while ((Get-ScheduledTask rename).State -eq 'Running')
+          Get-Content C:\rename.log
+          Stop-Service AudioEndpointBuilder -Force
+          pnputil /restart-device ROOT\MEDIA\0000
           Start-Service audiosrv
-          Start-Sleep 3
+          Start-Sleep 5
           & $env:PROBE list
           exit $LASTEXITCODE
 
-      - name: Hide that it is a cable
-        run: '& $env:PROBE rename "Test device"; exit $LASTEXITCODE'
-
       - name: The new capture next to NAudio's
-        if: ${{ !cancelled() }}
+        if: matrix.test == 'capture'
         run: '& $env:PROBE compare; exit $LASTEXITCODE'
 
-      - name: The crash, with NAudio's capture
-        if: ${{ !cancelled() }}
-        run: |
-          & $env:PROBE crash naudio crashes; $failed = $LASTEXITCODE
-          & $env:PROBE crash naudio-polled crashes; $failed += $LASTEXITCODE
-          exit $failed
-
-      - name: No crash with the new capture
-        if: ${{ !cancelled() }}
-        run: |
-          $failed = 0
-          foreach ($which in 'new', 'new-polled', 'exclusive') { & $env:PROBE crash $which survives; $failed += $LASTEXITCODE }
-          exit $failed
+      - name: Under NAudio's capture and the new one, everything that can happen to a device
+        if: ${{ !cancelled() && matrix.test == 'capture' }}
+        run: '& $env:PROBE crash; exit $LASTEXITCODE'
 
       - name: The whole engine
-        if: ${{ !cancelled() }}
+        if: matrix.test == 'engine'
         run: |
           $failed = 0
           foreach ($latency in 'Normal', 'Lowest') { & $env:PROBE engine $latency; $failed += $LASTEXITCODE }
           exit $failed
 
       - name: Device notifications
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.test == 'engine' }}
         run: '& $env:PROBE notify; exit $LASTEXITCODE'
 
-      - name: The new MicFX.exe
-        if: ${{ !cancelled() }}
-        run: '& $env:PROBE app publish\MicFX.exe survives; exit $LASTEXITCODE'
+      - name: MicFX.exe
+        if: matrix.test == 'new-app'
+        run: '& $env:PROBE app app\MicFX.exe; exit $LASTEXITCODE'
 
-      - name: The previous MicFX.exe
-        if: ${{ !cancelled() }}
-        env:
-          EXPECTED: ${{ inputs.expect_crash && 'crashes' || 'survives' }}
-        run: '& $env:PROBE app previous\MicFX.exe $env:EXPECTED; exit $LASTEXITCODE'
+      - name: The previous MicFX.exe, for comparison
+        if: matrix.test == 'previous-app'
+        continue-on-error: true
+        run: '& $env:PROBE app app\MicFX.exe; exit $LASTEXITCODE'
 
       - name: What Windows wrote down about crashes
         if: ${{ !cancelled() }}

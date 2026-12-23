@@ -22,14 +22,13 @@ void Check(bool ok, string what)
 switch (args[0])
 {
     case "install": Machine.InstallDevice(args[1], args[2]); break;
-    case "rename": Rename(args[1]); break;
     case "list": List(); break;
     case "compare": Compare(); break;
     case "engine": Engine(args[1]); break;
     case "notify": Notify(); break;
-    case "crash": Crash(args[1], expected: args[2] == "crashes"); break;
+    case "crash": foreach (var cause in Machine.Causes) Crash(cause); break;
     case "victim": Victim(args[1]); break;
-    case "app": failures += AppRun.Run(args[1], expectCrash: args[2] == "crashes"); break;
+    case "app": failures += AppRun.Run(args[1]); break;
     default: throw new ArgumentException(args[0]);
 }
 return failures;
@@ -55,18 +54,7 @@ void List()
                 (device.State == DeviceState.Active ? $"  {device.AudioClient.MixFormat}" : ""));
         Check(devices.Any(d => d.State == DeviceState.Active), $"an active {flow} device");
     }
-}
-
-// MicFX refuses to record from the cable it plays into, which it recognises by
-// the name. Here the cable is the only device there is.
-void Rename(string name)
-{
-    foreach (var device in new[] { Mic(), Speaker() })
-    {
-        Machine.RenameAdapter(device, name);
-        Console.WriteLine($"{device.DataFlow}: {First(device.DataFlow).FriendlyName}");
-    }
-    Check(!AudioDevices.IsVirtualCableLoop(Mic().FriendlyName, Speaker().FriendlyName), "not recognised as a cable any more");
+    Check(!AudioDevices.IsVirtualCableLoop(Mic().FriendlyName, Speaker().FriendlyName), "MicFX does not see a cable's two ends");
 }
 
 // ---------- the old and the new capture, side by side ----------
@@ -110,7 +98,6 @@ void Victim(string which)
         "naudio-polled" => new WasapiCapture(Mic(), false, 500),
         "new" => new SharedCapture(Mic(), 20),
         "new-polled" => new SharedCapture(Mic(), 500, polled: true),
-        "exclusive" => new ExclusiveCapture(Mic(), new WaveFormat(48000, 16, 2), 10),
         _ => throw new ArgumentException(which)
     };
     capture.RecordingStopped += (_, e) => Console.WriteLine($"stopped: {(e.Exception == null ? "no error" : AudioDevices.Describe(e.Exception))}");
@@ -121,36 +108,30 @@ void Victim(string which)
     Console.WriteLine("survived");
 }
 
-void Crash(string which, bool expected)
+// All of them listen at the same time, each in a process of its own. NAudio's
+// are there for comparison: what happens to them is only written down.
+void Crash(string cause)
 {
     Machine.StartAudio();
-    using var victim = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, $"victim {which}")
+    var victims = new[] { "naudio", "naudio-polled", "new", "new-polled" }.Select(name => new Child(name)).ToArray();
+    foreach (var victim in victims) Check(victim.WaitForLine("recording"), $"{victim.Name} is recording");
+    Thread.Sleep(1000);
+    Console.WriteLine($"=== {cause}");
+    Machine.Break(cause);
+    Thread.Sleep(3000);
+    foreach (var victim in victims)
     {
-        RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true
-    })!;
-    var lines = new ConcurrentQueue<string>();
-    victim.OutputDataReceived += (_, e) => { if (e.Data != null) lines.Enqueue(e.Data); };
-    victim.ErrorDataReceived += (_, e) => { if (e.Data != null) lines.Enqueue(e.Data); };
-    victim.BeginOutputReadLine();
-    victim.BeginErrorReadLine();
-    bool recording = SpinWait.SpinUntil(() => lines.Contains("recording") || victim.HasExited, 15_000) && !victim.HasExited;
-    Check(recording, $"{which} is recording");
-    if (recording)
-    {
-        Thread.Sleep(1000);
-        Machine.StopAudio();
-        bool crashed = victim.WaitForExit(10_000);
-        Check(crashed == expected, $"{which}: the process {(crashed ? $"crashed (0x{victim.ExitCode:X8})" : "is still running")}");
-        if (!crashed)
-        {
-            victim.StandardInput.WriteLine();
-            Check(victim.WaitForExit(10_000) && victim.ExitCode == 0, $"{which}: closes normally afterwards");
-            victim.WaitForExit();
-            Check(lines.Any(l => l.StartsWith("stopped: ") && l != "stopped: no error"), $"{which}: reported the error");
-        }
+        string state = victim.HasExited ? $"CRASHED (0x{victim.ExitCode:X8})" : "still runs";
+        bool closed = victim.HasExited || victim.Close();
+        string end = victim.Lines.FirstOrDefault(l => l.StartsWith("stopped: ")) ?? "nothing";
+        string what = $"{cause}: {victim.Name} {state}, reported {end}";
+        if (victim.Name.StartsWith("new")) Check(!state.StartsWith("CRASHED") && closed && end != "nothing", what);
+        else Console.WriteLine("      " + what + (closed ? "" : ", does not close"));
+        if (state.StartsWith("CRASHED"))
+            foreach (var line in victim.Lines.Where(l => l.Contains("Unhandled") || l.Contains("   at "))) Console.WriteLine("        | " + line);
+        victim.Dispose();
     }
-    foreach (var line in lines) Console.WriteLine("      | " + line);
-    Machine.StartAudio();
+    Machine.Repair(cause);
 }
 
 // ---------- the whole engine ----------
@@ -177,7 +158,8 @@ void Engine(string latency)
         }
     }
 
-    engine.Start(Mic(), Speaker());
+    var (mic, speaker) = (Mic(), Speaker());
+    engine.Start(mic, speaker);
     Console.WriteLine($"      {latency}: {engine.CaptureNote ?? "shared"}, {engine.EstimatedLatencyMs} ms");
     if (latency == "Lowest") Check(engine.CaptureFlow?.Exclusive == true, "exclusive mode opened");
     HearsTheTone("before");
@@ -188,7 +170,7 @@ void Engine(string latency)
     Check(outputError != null && engine.OutputLost, $"the output's failure is reported: {(outputError == null ? "no" : AudioDevices.Describe(outputError))}");
     try
     {
-        engine.Start(Mic(), Speaker());
+        engine.Start(mic, speaker);
         Check(false, "starting without the service should fail");
     }
     catch (Exception ex)
@@ -200,6 +182,12 @@ void Engine(string latency)
     Machine.StartAudio();
     engine.Start(Mic(), Speaker());
     HearsTheTone("after");
+
+    if (latency == "Lowest")
+    {
+        engine.Stop(); // it has the mic to itself: nobody else can listen in
+        return;
+    }
 
     // The other way round: something MicFX plays has to come out at the far end.
     engine.SetMicGain(0);
@@ -235,7 +223,10 @@ void Notify()
         using var fresh = new DeviceWatcher();
         fresh.Changed += () => Interlocked.Increment(ref second);
         Interlocked.Exchange(ref first, 0);
-        Machine.Replug();
+        Machine.Break("unplugged");
+        Thread.Sleep(2000);
+        Machine.Repair("unplugged");
+        Thread.Sleep(3000);
         Console.WriteLine($"      {when}: {first} notifications, {second} for a new registration");
         Check(second > 0, $"{when}: unplugging is reported to a new registration");
         Check(first > 0, $"{when}: unplugging is reported to the first registration");

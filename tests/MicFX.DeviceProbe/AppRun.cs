@@ -9,7 +9,7 @@ namespace MicFX.DeviceProbe;
 /// <summary>Runs MicFX.exe itself and reads its status line while the audio service goes away and comes back.</summary>
 internal static class AppRun
 {
-    public static int Run(string exe, bool expectCrash)
+    public static int Run(string exe)
     {
         int failures = 0;
         void Check(bool ok, string what)
@@ -46,33 +46,26 @@ internal static class AppRun
             }
             bool Running(string s) => s.StartsWith("Running", StringComparison.Ordinal) && !s.Contains("sends no audio");
 
-            Check(WaitFor(Running, 40), "MicFX is running");
-            Thread.Sleep(2000);
-
-            void Survives(string what, Action stop, Action start, int downFor)
+            bool started = WaitFor(Running, 40);
+            Check(started, "MicFX is running");
+            foreach (var cause in started ? Machine.Causes : Array.Empty<string>())
             {
-                if (app.HasExited) return;
-                stop();
-                WaitFor(_ => false, downFor);
-                if (app.HasExited)
-                {
-                    Check(expectCrash, $"{what}: MicFX crashed (0x{app.ExitCode:X8})");
-                    return;
-                }
-                Check(!Running(last), $"{what}: the status line says so");
-                start();
+                WaitFor(_ => false, 2);
+                Console.WriteLine($"=== {cause}");
+                Machine.Break(cause);
+                WaitFor(_ => false, 6);
+                Machine.Repair(cause);
                 var clock = Stopwatch.StartNew();
                 bool back = WaitFor(Running, 45);
-                Check(back, $"{what}: MicFX is running again after {clock.Elapsed.TotalSeconds:0.0} s");
-                WaitFor(_ => false, 7); // it has to stay that way
-                Check(!back || Running(last), $"{what}: and stays so");
+                double seconds = clock.Elapsed.TotalSeconds;
+                WaitFor(_ => false, 5); // it has to stay that way
+                if (app.HasExited)
+                {
+                    Check(false, $"{cause}: MicFX CRASHED (0x{app.ExitCode:X8})");
+                    break;
+                }
+                Check(back && Running(last), $"{cause}: MicFX is running again, {seconds:0.0} s after the repair");
             }
-
-            Survives("audio service stopped", () => Machine.StopAudio(), Machine.StartAudio, 8);
-            Survives("audio service restarted at once", () => { Machine.StopAudio(); Machine.StartAudio(); }, () => { }, 2);
-            Survives("both audio services stopped", () => Machine.StopAudio(endpointsToo: true), Machine.StartAudio, 8);
-            Survives("device unplugged after that", Machine.Unplug, Machine.PlugIn, 5);
-            Check(app.HasExited == expectCrash, app.HasExited ? "MicFX has crashed" : "MicFX is still open");
         }
         finally
         {

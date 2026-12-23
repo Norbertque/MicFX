@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using NAudio.CoreAudioApi;
-using NAudio.CoreAudioApi.Interfaces;
 using NAudio.Wave;
 
 namespace MicFX.DeviceProbe;
@@ -40,17 +39,29 @@ internal static class Machine
         Console.WriteLine("      the audio devices did not come back within 10 s");
     }
 
-    /// <summary>Takes the cable out and puts it back in, as far as Windows can tell.</summary>
-    public static void Replug()
+    /// <summary>What can happen to the sound of a PC while MicFX runs.</summary>
+    public static readonly string[] Causes =
+        { "service-stopped", "service-killed", "both-services-stopped", "sound-process-killed", "driver-restarted", "unplugged" };
+
+    public static void Break(string cause)
     {
-        Unplug();
-        Thread.Sleep(2000);
-        PlugIn();
-        Thread.Sleep(3000);
+        switch (cause)
+        {
+            case "service-stopped": Run("net", "stop audiosrv /y"); break;
+            case "service-killed": Run("taskkill", "/f /fi \"SERVICES eq audiosrv\""); break;
+            case "both-services-stopped": StopAudio(endpointsToo: true); break;
+            case "sound-process-killed": Run("taskkill", "/f /im audiodg.exe"); break;
+            case "driver-restarted": Run("pnputil", @"/restart-device ROOT\MEDIA\0000"); break;
+            case "unplugged": Run("pnputil", @"/disable-device ROOT\MEDIA\0000"); break;
+            default: throw new ArgumentException(cause);
+        }
     }
 
-    public static void Unplug() => Run("pnputil", @"/disable-device ROOT\MEDIA\0000");
-    public static void PlugIn() => Run("pnputil", @"/enable-device ROOT\MEDIA\0000");
+    public static void Repair(string cause)
+    {
+        if (cause == "unplugged") Run("pnputil", @"/enable-device ROOT\MEDIA\0000");
+        StartAudio();
+    }
 
     public static void Run(string program, string arguments, bool quiet = false)
     {
@@ -71,34 +82,6 @@ internal static class Machine
         player.Init(sound);
         player.Play();
         return player;
-    }
-
-    // ---------- names ----------
-
-    // The part in brackets of the names Windows shows: "CABLE Output (VB-Audio Virtual Cable)".
-    private static readonly PropertyKey AdapterName = new(new Guid("b3f8fa53-0004-438e-9003-51a46e139bfc"), 6);
-
-    public static void RenameAdapter(MMDevice device, string name)
-    {
-        try
-        {
-            device.GetPropertyInformation(StorageAccessMode.ReadWrite);
-            var value = new PropVariant { vt = (short)VarEnum.VT_LPWSTR, pointerValue = Marshal.StringToCoTaskMemUni(name) };
-            device.Properties.SetValue(AdapterName, value);
-            device.Properties.Commit();
-        }
-        catch (Exception ex)
-        {
-            // Only the system itself may write there on some versions.
-            Console.WriteLine($"      not through the property store ({ex.Message}), as SYSTEM instead");
-            string key = $@"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{device.DataFlow}\{device.ID[(device.ID.LastIndexOf('.') + 1)..]}\Properties";
-            string script = Path.Combine(Path.GetTempPath(), "micfx-rename.cmd");
-            File.WriteAllText(script, $"reg add \"{key}\" /v \"{{b3f8fa53-0004-438e-9003-51a46e139bfc}},6\" /t REG_SZ /d \"{name}\" /f > \"{script}.log\" 2>&1\r\n");
-            Run("schtasks", $"/create /tn MicFXRename /tr \"{script}\" /sc once /st 00:00 /ru SYSTEM /rl HIGHEST /f");
-            Run("schtasks", "/run /tn MicFXRename");
-            Thread.Sleep(3000);
-            Console.WriteLine("      " + (File.Exists(script + ".log") ? File.ReadAllText(script + ".log").Trim() : "no output"));
-        }
     }
 
     // ---------- driver ----------
