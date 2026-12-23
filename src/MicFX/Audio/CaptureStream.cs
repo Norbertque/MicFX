@@ -61,14 +61,16 @@ public abstract class CaptureStream : IWaveIn
         try
         {
             Open();
+            var started = new Thread(Run) { IsBackground = true, Name = "MicFX capture" };
+            thread = started; // before it runs: its events may ask for it
+            started.Start();
         }
         catch
         {
+            thread = null;
             Release();
             throw;
         }
-        thread = new Thread(Run) { IsBackground = true, Name = "MicFX capture" };
-        thread.Start();
     }
 
     private void Run()
@@ -137,7 +139,7 @@ public abstract class CaptureStream : IWaveIn
         if (disposed) return;
         StopRecording();
         disposed = true;
-        thread?.Join();
+        if (thread != Thread.CurrentThread) thread?.Join(); // a listener may close it from its own events
         Release();
         Wake.Dispose();
         GC.SuppressFinalize(this);

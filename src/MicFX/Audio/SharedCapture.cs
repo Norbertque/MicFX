@@ -59,7 +59,7 @@ public sealed class SharedCapture : CaptureStream
         }
     }
 
-    protected override void Halt() => client!.Stop();
+    protected override void Halt() => client?.Stop(); // null when closed from one of its own events
 
     protected override void Release()
     {

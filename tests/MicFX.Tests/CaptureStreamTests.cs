@@ -135,6 +135,30 @@ public class CaptureStreamTests
         }
     }
 
+    private static FakeStream CreateWith(SynchronizationContext? context)
+    {
+        var previous = SynchronizationContext.Current; // the test runner has one too
+        SynchronizationContext.SetSynchronizationContext(context);
+        try { return new FakeStream { CaptureError = ServiceStopped() }; }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+    }
+
+    [Fact]
+    public void Dispose_FromTheStreamsOwnEvent_DoesNotWaitForItself()
+    {
+        var stream = CreateWith(null); // so that the event comes on the stream's own thread
+        using var closed = new ManualResetEventSlim();
+        stream.RecordingStopped += (_, _) =>
+        {
+            stream.Dispose();
+            closed.Set();
+        };
+        stream.StartRecording();
+        Assert.True(closed.Wait(Soon));
+        Assert.Equal(1, stream.Released);
+        Assert.False(stream.ReleasedWhileRunning);
+    }
+
     [Fact]
     public void Dispose_WithoutStart()
     {
@@ -152,13 +176,8 @@ public class CaptureStreamTests
     [Fact]
     public void TheEnd_IsReportedWhereTheStreamWasCreated()
     {
-        var previous = SynchronizationContext.Current;
         var context = new RecordingContext();
-        FakeStream stream;
-        SynchronizationContext.SetSynchronizationContext(context);
-        try { stream = new FakeStream { CaptureError = ServiceStopped() }; }
-        finally { SynchronizationContext.SetSynchronizationContext(previous); }
-
+        var stream = CreateWith(context);
         var stops = Listen(stream);
         stream.StartRecording();
         Assert.True(context.Posted.TryTake(out var report, Soon));
@@ -196,8 +215,9 @@ public class CaptureStreamTests
     }
 
     [Fact]
-    public void AStoppedAudioService_IsNamed()
+    public void DeviceErrors_AreNamed()
     {
+        Assert.Contains("disconnected", AudioDevices.Describe(new COMException("0x88890004", unchecked((int)0x88890004))));
         Assert.Contains("audio service", AudioDevices.Describe(ServiceStopped()));
         Assert.Equal("something else", AudioDevices.Describe(new IOException("something else")));
     }
