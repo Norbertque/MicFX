@@ -1,0 +1,141 @@
+name: Device test
+
+# Runs MicFX on real Windows audio devices and stops the Windows audio service
+# under it. The only sound device on GitHub's machines is the virtual cable
+# installed here; the machine is thrown away afterwards. Started by hand, with
+# the previous release for comparison.
+
+on:
+  workflow_dispatch:
+    inputs:
+      compare_with:
+        description: 'Release to run next to the new build'
+        required: true
+        default: 'v1.14.1'
+      expect_crash:
+        description: 'That release is expected to crash (true up to v1.14.1)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  devices:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PROBE: tests/MicFX.DeviceProbe/bin/Release/net8.0-windows/MicFX.DeviceProbe.exe
+      DOTNET_NOLOGO: 1
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build the test program and MicFX
+        run: |
+          dotnet build tests/MicFX.DeviceProbe -c Release -v q
+          if ($LASTEXITCODE) { exit 1 }
+          dotnet publish src/MicFX/MicFX.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish -v q
+          exit $LASTEXITCODE
+
+      - name: Get the release to compare with
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.compare_with }}
+        run: |
+          gh release download $env:TAG --pattern MicFX.exe --dir previous
+          exit $LASTEXITCODE
+
+      # From the maker, not redistributed. The Windows 10 driver may not load on
+      # Windows Server; the older one does.
+      - name: Install a virtual audio cable
+        run: |
+          $expected = 'bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90'
+          Invoke-WebRequest https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip -OutFile cable.zip
+          $actual = (Get-FileHash cable.zip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) { throw "cable.zip hash mismatch: $actual" }
+          Expand-Archive cable.zip cable
+
+          # No microphone consent dialog and no crash dialog: nobody is there to answer.
+          foreach ($root in 'HKLM:', 'HKCU:') {
+            $key = "$root\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+            foreach ($k in $key, "$key\NonPackaged") {
+              New-Item $k -Force | Out-Null
+              Set-ItemProperty $k Value Allow
+            }
+          }
+          Set-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows\Windows Error Reporting' DontShowUI 1 -Type DWord
+          Set-Service audiosrv -StartupType Automatic
+          Start-Service audiosrv
+
+          foreach ($driver in @(@('vbMmeCable64_win10.inf', 'vbaudio_cable64_win10.cat'), @('vbMmeCable64_win7.inf', 'vbaudio_cable64_win7.cat'))) {
+            $signature = Get-AuthenticodeSignature "cable\$($driver[1])"
+            "$($driver[1]): $($signature.Status), $($signature.SignerCertificate.Subject)"
+            $signature.SignerCertificate | Export-Certificate -FilePath publisher.cer | Out-Null
+            Import-Certificate publisher.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+            & $env:PROBE install "cable\$($driver[0])" VBAudioVACWDM
+            Start-Sleep 5
+            $device = Get-PnpDevice -Class MEDIA | Where-Object InstanceId -like 'ROOT\MEDIA\*'
+            $device | Format-List Status, Problem, FriendlyName, InstanceId
+            if ($device.Status -eq 'OK') { break }
+            $device | ForEach-Object { pnputil /remove-device $_.InstanceId }
+          }
+          Restart-Service AudioEndpointBuilder -Force
+          Start-Service audiosrv
+          Start-Sleep 3
+          & $env:PROBE list
+          exit $LASTEXITCODE
+
+      - name: Hide that it is a cable
+        run: '& $env:PROBE rename "Test device"; exit $LASTEXITCODE'
+
+      - name: The new capture next to NAudio's
+        if: ${{ !cancelled() }}
+        run: '& $env:PROBE compare; exit $LASTEXITCODE'
+
+      - name: The crash, with NAudio's capture
+        if: ${{ !cancelled() }}
+        run: |
+          & $env:PROBE crash naudio crashes; $failed = $LASTEXITCODE
+          & $env:PROBE crash naudio-polled crashes; $failed += $LASTEXITCODE
+          exit $failed
+
+      - name: No crash with the new capture
+        if: ${{ !cancelled() }}
+        run: |
+          $failed = 0
+          foreach ($which in 'new', 'new-polled', 'exclusive') { & $env:PROBE crash $which survives; $failed += $LASTEXITCODE }
+          exit $failed
+
+      - name: The whole engine
+        if: ${{ !cancelled() }}
+        run: |
+          $failed = 0
+          foreach ($latency in 'Normal', 'Lowest') { & $env:PROBE engine $latency; $failed += $LASTEXITCODE }
+          exit $failed
+
+      - name: Device notifications
+        if: ${{ !cancelled() }}
+        run: '& $env:PROBE notify; exit $LASTEXITCODE'
+
+      - name: The new MicFX.exe
+        if: ${{ !cancelled() }}
+        run: '& $env:PROBE app publish\MicFX.exe survives; exit $LASTEXITCODE'
+
+      - name: The previous MicFX.exe
+        if: ${{ !cancelled() }}
+        env:
+          EXPECTED: ${{ inputs.expect_crash && 'crashes' || 'survives' }}
+        run: '& $env:PROBE app previous\MicFX.exe $env:EXPECTED; exit $LASTEXITCODE'
+
+      - name: What Windows wrote down about crashes
+        if: ${{ !cancelled() }}
+        run: |
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime' } -MaxEvents 10 -ErrorAction SilentlyContinue |
+            ForEach-Object { "$($_.TimeCreated.ToString('HH:mm:ss'))"; ($_.Message -split "`n" | Select-Object -First 14) -join "`n"; '' }

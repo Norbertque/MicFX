@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Checks what unit tests cannot: MicFX on real Windows audio devices, while
+       the Windows audio service stops and starts. Run by the device-test
+       workflow on a temporary machine with a virtual cable; it stops services
+       and changes devices, so it refuses to run anywhere else. Not part of
+       MicFX.sln. -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF> <!-- for UI Automation, which reads the app's window -->
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.IO" /> <!-- UseWPF takes it away -->
+    <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.32.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../../src/MicFX/Audio/*.cs" LinkBase="Audio" />
+    <Compile Include="../../src/MicFX/AiVoice/*.cs" LinkBase="AiVoice" />
+    <Compile Include="../../src/MicFX/Models/AppSettings.cs" Link="Models/AppSettings.cs" />
+    <Compile Include="../../src/MicFX/Models/SoundLibrary.cs" Link="Models/SoundLibrary.cs" />
+    <EmbeddedResource Include="../../src/MicFX/Assets/dfn3.bin" LogicalName="MicFX.dfn3.bin" />
+  </ItemGroup>
+
+</Project>
