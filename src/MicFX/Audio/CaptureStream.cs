@@ -9,10 +9,11 @@ namespace MicFX.Audio;
 /// read is up to the derived classes.
 ///
 /// It exists because NAudio's WasapiCapture (2.2.1) can end the whole app: it
-/// stops the stream outside of any error handling, and when the Windows audio
-/// service has stopped, for example while a driver is updated, that call throws
-/// on a background thread. Here everything that goes wrong once the stream is
-/// open arrives in RecordingStopped, whatever it was.
+/// stops the stream outside of any error handling, on a background thread. That
+/// call can fail when the device is lost: it has for NAudio users who unplugged
+/// a USB mic, and Microsoft documents it for a stopped Windows audio service.
+/// Here everything that goes wrong once the stream is open arrives in
+/// RecordingStopped, whatever it was.
 /// </summary>
 public abstract class CaptureStream : IWaveIn
 {

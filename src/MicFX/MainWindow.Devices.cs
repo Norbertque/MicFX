@@ -345,6 +345,7 @@ public partial class MainWindow
     private void WaitForMic(string status)
     {
         engine.Stop();
+        if (AudioService.IsStopped) status = "The Windows audio service is not running: MicFX continues when it's back.";
         // Still waiting for the same thing: leave the status line to what was written there since.
         if (!waitingForMic || status != waitingStatus) txtStatus.Text = status;
         waitingForMic = true;

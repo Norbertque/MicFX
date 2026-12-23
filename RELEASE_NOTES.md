@@ -7,7 +7,19 @@
 The binaries are unsigned, so SmartScreen may warn on first run
 (More info > Run anyway). In-app updates are not affected.
 
-### Fewer dropouts, and a mic that comes back
+### Fixed in 1.14.2
+
+- MicFX could close without a message when the mic was lost: if Windows
+  answered with an error while the mic's stream was being closed, as can happen
+  after unplugging a USB mic, the audio library let that error end the whole
+  program. MicFX now records with its own code, which reports the error, and
+  continues when the mic is back.
+  The sound and the delay are unchanged.
+- The status line says when the Windows audio service is not running, instead
+  of claiming that the mic is unplugged, and names common device errors instead
+  of showing their number.
+
+### New in 1.14.1: fewer dropouts, and a mic that comes back
 
 - MicFX notices when the mic's stream ends (unplugged, format changed, taken
   over by another app) and opens it again, moves to the other mic, or waits for

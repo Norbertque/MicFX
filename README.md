@@ -257,6 +257,12 @@ with "dry run" checked builds and tests everything without publishing; with
 "cuda probe" checked it also downloads the pinned ONNX Runtime and NVIDIA
 libraries and checks that all of them load.
 
+The "Device test" workflow (`tests/MicFX.DeviceProbe`, started by hand) covers
+what unit tests cannot: it installs a virtual cable on a temporary Windows
+machine, compares the capture code with NAudio's, and stops the Windows audio
+service under the engine and under `MicFX.exe` itself, next to the previous
+release.
+
 The AI voice tests run ONNX Runtime on the CPU with tiny models from
 `tools/make_test_models.py`. With `MICFX_MODELS_DIR` pointing at a folder
 with `contentvec.onnx`, `fcpe.onnx` and a voice model `voice.onnx` (for
@@ -273,6 +279,7 @@ The helper models are made by `tools/export_contentvec.py` and
 | Symptom | Fix |
 |---|---|
 | "Error: ... device in use" on Start, or "Not running, next try in ..." | Another application holds the device in exclusive mode. Disable exclusive mode in the device's sound settings or close the other application. |
+| "The Windows audio service is not running" | Windows' own sound has stopped, for example while a sound driver is being updated. MicFX continues by itself once it is back. If it stays away, start "Windows Audio" in services.msc or restart the PC. |
 | "Running, but ... sends no audio data" | The mic is open but delivers nothing, not even silence: a virtual mic whose application is closed, or a driver that hangs. Start that application, replug the mic or choose another one. |
 | Discord hears nothing | Check MicFX output is CABLE Input, Discord input is CABLE Output, and the engine is running (meters move when you talk). |
 | Crackling or dropouts | Switch the latency setting back to Normal in the settings menu, or close CPU-heavy applications. |
@@ -295,8 +302,11 @@ src/MicFX/
   Audio/
     AudioEngine.cs               real-time graph, start/stop, live parameters
     AudioDevices.cs              WASAPI endpoint enumeration and input selection
+    AudioService.cs              asks whether the Windows audio service is running
     DeviceWatcher.cs             endpoint add/remove notifications for auto-switching
     MicActivityProbe.cs          listens whether the auto-switch mic carries audio
+    CaptureStream.cs             microphone stream on its own thread, reports every failure
+    SharedCapture.cs             WASAPI shared-mode capture, the normal case
     ExclusiveCapture.cs          WASAPI exclusive-mode capture for the "Lowest" latency
     CaptureWatchdog.cs           notices a mic stream that has gone quiet, paces restarts
     ClipPlayer.cs                soundboard clips: decoded ahead on their own thread, mixed
