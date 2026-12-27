@@ -9,8 +9,8 @@ applications (Discord, OBS, games) can use it as their microphone.
 Pipeline (WASAPI shared mode, 48 kHz float):
 
 ```
-mic -> mono, 80 Hz low cut -> noise suppression -> gain -> gate -> AI voice
-    -> EQ -> leveler -> (+ soundboard) -> master volume -> limiter
+mic -> mono, 80 Hz low cut -> noise suppression -> mic volume -> gate
+    -> AI voice -> EQ -> leveler -> (+ soundboard) -> loudness guard -> limiter
     -> output device (virtual cable)
 ```
 
@@ -67,12 +67,22 @@ mic -> mono, 80 Hz low cut -> noise suppression -> gain -> gate -> AI voice
   downstream keep reading the same virtual cable. Virtual microphones stay
   listed in Windows whether or not anything is streaming through them, so the
   switch is driven by audio activity rather than by device presence
+- Own settings for each of the two mics: volume, clean-up, EQ and AI voice
+  change along with the mic. The controls always belong to the mic that is
+  running (marked with a dot), and what you change stays with it. Each mic can
+  be given a profile next to its name, also while it is not running
 - Monitoring on a separate output device with independent levels for your own
   voice and the soundboard, so you can hear clips loudly while keeping your
   own voice quiet. The monitor reconnects on its own when the headphones are
   switched on later or reset, and stays selected while they are off
-- Input/output level meters that turn red when the mic input clips or the
-  output limiter engages; mic gain, master volume
+- One volume for the mic (0-200%) and one for the soundboard
+- Loudness guard: when voice and soundboard together get too loud for the
+  people listening (measured as in ITU-R BS.1770, limit -10.5 LUFS over
+  400 ms), they are turned down at once and brought back slowly. It leaves
+  normal speech at 100% alone, also with the leveler at its maximum, and adds
+  no delay
+- Input/output level meters that turn red when the mic input clips, or when
+  the loudness guard or the limiter turns the output down
 - Safety limiter (-1 dBFS, 1 ms lookahead) on the output and on the headphone
   monitor, so voice plus a loud clip cannot distort or blast your ears
 - Soundboard loudness matching: each clip is measured once (ITU-R BS.1770)
@@ -319,7 +329,9 @@ src/MicFX/
     RnNoiseDenoiser.cs           RNNoise, P/Invoke wrapper
     VoiceGate.cs                 speech-score gate
     PeakLimiterSampleProvider.cs lookahead safety limiter
+    LoudnessGuardSampleProvider.cs  turns the output down when it is too loud for others
     LoudnessMeter.cs             BS.1770 integrated loudness for clip matching
+    KWeighting.cs                the BS.1770 filter both of them use
     NoiseSuppressionSampleProvider.cs  spectral denoiser
     NoiseGateSampleProvider.cs   gate with hysteresis and hold
     CompressorSampleProvider.cs  voice leveler with auto make-up
@@ -342,6 +354,7 @@ src/MicFX/
     OnnxVoiceGenerator.cs        RVC voice model sessions (four ONNX formats)
     OnnxSessions.cs              CUDA/CPU session options
   Models/AppSettings.cs          JSON persistence, profiles
+  Models/MicSettings.cs          each mic's own settings, and which are shown
   Models/SoundLibrary.cs         MicFX's own copies of soundboard clips
   HotkeyManager.cs               global hotkey registration
   HotkeyNames.cs                 layout-aware key names, AltGr clash check

@@ -7,6 +7,32 @@
 The binaries are unsigned, so SmartScreen may warn on first run
 (More info > Run anyway). In-app updates are not affected.
 
+### New in 1.15.0: each mic has its own settings, and one volume
+
+**Two mics, two sets of settings.** The mic and the "Auto-switch to" mic each
+have their own mic volume, noise suppression, silence between phrases, noise
+gate, voice leveler, equalizer and AI voice. When MicFX switches mics, the
+settings change with it, before the new mic is heard.
+
+- The controls belong to the mic that is running, marked with a green dot under
+  DEVICES. What you change stays with that mic.
+- Next to each mic is a box to give it a profile, also while it is not running.
+  The profile box at the top and in the tray menu is for the running mic.
+- After the update both mics start with your current settings.
+- If you use the AI voice with one mic only, your real voice goes out on the
+  other. If the two use different voices, you are muted for a few seconds after
+  a switch while the other voice loads.
+
+**One volume.** "Mic gain" and "Output volume" multiplied to four times the
+level. There is one "Mic volume" now, and the soundboard has its own. An old
+output volume other than 100% is worked into both, as far as the sliders go.
+
+**Protection for the people listening.** When your voice and the soundboard
+together get too loud, for example when you shout with everything turned up,
+MicFX turns them down by itself and the output meter goes red. Normal speech
+at 100% is left alone, and there is no added delay. The first moment of a sudden
+shout can still get through louder.
+
 ### Fixed in 1.14.2
 
 - MicFX could close without a message when the mic was lost: if Windows
