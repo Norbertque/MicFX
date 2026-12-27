@@ -89,21 +89,22 @@ public class DisplayTapTests
         var levels = new LevelMailbox();
         Assert.Null(levels.Take());
 
-        levels.Post(new LevelReport(-20.5f, -40f, InputHot: false, OutputLimited: true));
-        levels.Post(new LevelReport(-3.25f, -100f, InputHot: false, OutputLimited: false));
-        levels.Post(new LevelReport(-60f, -12f, InputHot: true, OutputLimited: false));
+        levels.Post(new LevelReport(-20.5f, -40f, InputHot: false, OutputLimited: true, OutputTooLoud: false));
+        levels.Post(new LevelReport(-3.25f, -100f, InputHot: false, OutputLimited: false, OutputTooLoud: false));
+        levels.Post(new LevelReport(-60f, -12f, InputHot: true, OutputLimited: false, OutputTooLoud: true));
         var r = levels.Take()!.Value;
         Assert.Equal(-3.25f, r.InputDb, 0.011f);
         Assert.Equal(-12f, r.OutputDb, 0.011f);
         Assert.True(r.InputHot);
         Assert.True(r.OutputLimited);
+        Assert.True(r.OutputTooLoud);
 
         Assert.Null(levels.Take());
-        levels.Post(new LevelReport(-100f, 6f, InputHot: false, OutputLimited: false));
+        levels.Post(new LevelReport(-100f, 6f, InputHot: false, OutputLimited: false, OutputTooLoud: false));
         r = levels.Take()!.Value;
         Assert.Equal(-100f, r.InputDb, 0.011f);
         Assert.Equal(6f, r.OutputDb, 0.011f);
-        Assert.False(r.InputHot || r.OutputLimited);
+        Assert.False(r.InputHot || r.OutputLimited || r.OutputTooLoud);
     }
 
     [Fact]
@@ -114,7 +115,7 @@ public class DisplayTapTests
         var audio = new Thread(() =>
         {
             for (int i = 0; i < reports; i++)
-                levels.Post(new LevelReport(-i % 50, 0, InputHot: i == reports / 2, OutputLimited: i == reports - 1));
+                levels.Post(new LevelReport(-i % 50, 0, InputHot: i == reports / 2, OutputLimited: i == reports - 1, OutputTooLoud: false));
         });
         int hot = 0, limited = 0;
         audio.Start();

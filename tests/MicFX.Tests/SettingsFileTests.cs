@@ -151,4 +151,61 @@ public sealed class SettingsFileTests : IDisposable
         string json = JsonSerializer.Serialize(AppSettings.Load(File_));
         Assert.DoesNotContain("LoadProblem", json);
     }
+
+    // ---- The output volume of 1.14 and before ----
+
+    private AppSettings LoadOld(string json)
+    {
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(File_, json);
+        return AppSettings.Load(File_);
+    }
+
+    [Fact]
+    public void OutputVolumeOf100Percent_ChangesNothing()
+    {
+        var s = LoadOld("""
+            { "MicGain": 1.2, "MasterVolume": 1, "SoundboardVolume": 0.6, "GateThresholdDb": -40, "MonitorVoiceVolume": 0.4,
+              "Profiles": [ { "Name": "A", "MicGain": 0.9, "MasterVolume": 1, "GateThresholdDb": -50 } ] }
+            """);
+        Assert.Equal((1.2f, 0.6f, -40f, 0.4f, 1f), (s.MicGain, s.SoundboardVolume, s.GateThresholdDb, s.MonitorVoiceVolume, s.MonitorSoundVolume));
+        Assert.Equal((0.9f, -50f), (s.Profiles[0].MicGain, s.Profiles[0].GateThresholdDb));
+        Assert.True(s.Save(File_));
+        Assert.DoesNotContain("MasterVolume", File.ReadAllText(File_));
+    }
+
+    [Fact]
+    public void OldOutputVolume_GoesIntoTheOtherVolumes_Once()
+    {
+        var s = LoadOld("""
+            { "MicGain": 1.2, "MasterVolume": 0.5, "SoundboardVolume": 0.8, "GateThresholdDb": -40, "MonitorVoiceVolume": 0.5, "MonitorSoundVolume": 1,
+              "Profiles": [ { "Name": "A", "MicGain": 0.8, "MasterVolume": 2, "GateThresholdDb": -50 }, { "Name": "Old" } ] }
+            """);
+        for (int start = 0; start < 3; start++)
+        {
+            Assert.Equal(0.6f, s.MicGain, 1e-5f);
+            Assert.Equal(0.4f, s.SoundboardVolume, 1e-5f);
+            Assert.Equal(-46.02f, s.GateThresholdDb, 0.01f); // the voice arrives there 6 dB quieter
+            Assert.Equal(1f, s.MonitorVoiceVolume, 1e-5f);   // sounds as before in the headphones
+            Assert.Equal(1.5f, s.MonitorSoundVolume, 1e-5f); // as far as the slider goes
+            Assert.Equal(1.6f, s.Profiles[0].MicGain, 1e-5f);
+            Assert.Equal(-43.98f, s.Profiles[0].GateThresholdDb, 0.01f);
+            Assert.Equal((1f, -45f), (s.Profiles[1].MicGain, s.Profiles[1].GateThresholdDb));
+            Assert.True(s.Save(File_));
+            s = AppSettings.Load(File_);
+        }
+    }
+
+    [Theory]
+    [InlineData(2, 2, 2, 1)]     // four times as loud before
+    [InlineData(0, 2, 0, 1)]     // mic off
+    [InlineData(1.5, 0, 0, 0)]   // everything off
+    public void OldOutputVolume_StaysWithinTheSliders(float gain, float master, float expectedGain, float expectedSoundboard)
+    {
+        var s = LoadOld($$"""{ "MicGain": {{gain}}, "MasterVolume": {{master}}, "SoundboardVolume": 0.8 }""");
+        Assert.Equal((expectedGain, expectedSoundboard), (s.MicGain, s.SoundboardVolume));
+        Assert.InRange(s.GateThresholdDb, -80, -20);
+        Assert.InRange(s.MonitorVoiceVolume, 0, 1.5f);
+        Assert.InRange(s.MonitorSoundVolume, 0, 1.5f);
+    }
 }

@@ -21,12 +21,18 @@ public class SoundClipSetting
     public bool SkipSilence { get; set; } = true;
 }
 
-/// <summary>A named snapshot of the sound-shaping settings (not devices, not soundboard).</summary>
+/// <summary>
+/// A snapshot of the sound-shaping settings (not devices, not soundboard): a
+/// named profile, or what one of the two mics is set to (see <see cref="MicSettings"/>).
+/// </summary>
 public class Profile
 {
+    /// <summary>For the settings of a mic: the profile they came from, "" for none.</summary>
     public string Name { get; set; } = "";
     public float MicGain { get; set; } = 1f;
-    public float MasterVolume { get; set; } = 1f;
+    /// <summary>Only in files from before 1.15 (see <see cref="AppSettings.FoldInMasterVolume"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? MasterVolume { get; set; }
     public bool GateEnabled { get; set; }
     public float GateThresholdDb { get; set; } = -45f;
     public bool DenoiseEnabled { get; set; }
@@ -49,6 +55,14 @@ public class Profile
     public string? AiVoiceIndexPath { get; set; }
     public float? AiVoicePitch { get; set; }
     public float? AiVoiceIndexRate { get; set; }
+
+    public Profile Copy(string name)
+    {
+        var copy = (Profile)MemberwiseClone();
+        copy.Name = name;
+        copy.EqGainsDb = (float[])EqGainsDb.Clone();
+        return copy;
+    }
 }
 
 public class AppSettings
@@ -69,7 +83,9 @@ public class AppSettings
     public float MonitorVoiceVolume { get; set; } = 1f;
     public float MonitorSoundVolume { get; set; } = 1f;
     public float MicGain { get; set; } = 1f;
-    public float MasterVolume { get; set; } = 1f;
+    /// <summary>Only in files from before 1.15 (see <see cref="FoldInMasterVolume"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? MasterVolume { get; set; }
     public float SoundboardVolume { get; set; } = 0.8f;
     public bool GateEnabled { get; set; }
     public float GateThresholdDb { get; set; } = -45f;
@@ -83,7 +99,16 @@ public class AppSettings
     public float[] EqGainsDb { get; set; } = new float[10];
     public List<SoundClipSetting> Sounds { get; set; } = new();
     public List<Profile> Profiles { get; set; } = new();
+    /// <summary>The profile of the mic that <see cref="AutoSwitchMicLive"/> names.</summary>
     public string? ActiveProfile { get; set; }
+    /// <summary>
+    /// What each mic choice sounds like. The settings above are those of the mic that is
+    /// (or was last) running, and the copy of them here is brought up to date at every save.
+    /// Null until it is first needed. All of it is looked after by <see cref="MicSettings"/>.
+    /// </summary>
+    public Profile? MainMicSound { get; set; }
+    public Profile? AutoSwitchMicSound { get; set; }
+    public bool AutoSwitchMicLive { get; set; }
     public bool CableNoticeDismissed { get; set; }
     public int EqBandCount { get; set; } = 10;
     public string LatencyMode { get; set; } = "Normal";
@@ -163,6 +188,7 @@ public class AppSettings
                 string json = File.ReadAllText(path);
                 var settings = JsonSerializer.Deserialize<AppSettings>(json);
                 if (settings != null) settings.savedJson = json;
+                settings?.FoldInMasterVolume();
                 return settings;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 40 && File.Exists(path))
@@ -173,6 +199,40 @@ public class AppSettings
             {
                 return null;
             }
+        }
+    }
+
+    /// <summary>
+    /// Up to 1.14 "Output volume" scaled the voice and the soundboard once more, up to
+    /// double. This works it into their own volumes, as far as those go, and lets the gate
+    /// and the headphones follow, so that they do what they did. After the next save the
+    /// file holds no output volume any more.
+    /// </summary>
+    private void FoldInMasterVolume()
+    {
+        foreach (var p in Profiles)
+        {
+            (p.MicGain, p.GateThresholdDb, _) = Fold(p.MicGain, p.GateThresholdDb, p.MasterVolume ?? 1f);
+            p.MasterVolume = null;
+        }
+
+        float master = MasterVolume ?? 1f;
+        MasterVolume = null;
+        if (master == 1f) return;
+        (MicGain, GateThresholdDb, float voiceChange) = Fold(MicGain, GateThresholdDb, master);
+        float soundboard = Math.Min(SoundboardVolume * master, 1f);
+        float soundChange = SoundboardVolume > 0 ? soundboard / SoundboardVolume : 1f;
+        SoundboardVolume = soundboard;
+        if (voiceChange > 0) MonitorVoiceVolume = Math.Min(MonitorVoiceVolume / voiceChange, 1.5f);
+        if (soundChange > 0) MonitorSoundVolume = Math.Min(MonitorSoundVolume / soundChange, 1.5f);
+
+        static (float Gain, float GateDb, float Change) Fold(float gain, float gateDb, float master)
+        {
+            float louder = Math.Min(gain * master, 2f);
+            float change = gain > 0 ? louder / gain : 1f;
+            // The gate comes after the mic volume.
+            if (change != 1f && change > 0) gateDb = Math.Clamp(gateDb + 20f * MathF.Log10(change), -80f, -20f);
+            return (louder, gateDb, change);
         }
     }
 

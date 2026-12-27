@@ -25,8 +25,7 @@ public sealed class LoudnessMeter
     /// <summary>Quiet clips are raised at most this much, so noise in them isn't blown up.</summary>
     public const double MaxBoostDb = 12.0;
 
-    private readonly Biquad[] shelf = { Biquad.Shelf(), Biquad.Shelf() };
-    private readonly Biquad[] highPass = { Biquad.HighPass(), Biquad.HighPass() };
+    private readonly KWeighting weighting = new();
     private readonly List<double> subBlocks = new();
     private double acc;
     private int accFrames;
@@ -35,9 +34,7 @@ public sealed class LoudnessMeter
     {
         for (int i = 0; i + 1 < count; i += 2)
         {
-            double l = highPass[0].Process(shelf[0].Process(interleavedStereo[i]));
-            double r = highPass[1].Process(shelf[1].Process(interleavedStereo[i + 1]));
-            acc += l * l + r * r;
+            acc += weighting.Power(interleavedStereo[i], interleavedStereo[i + 1]);
             if (++accFrames == SubBlock)
             {
                 subBlocks.Add(acc);
@@ -73,7 +70,8 @@ public sealed class LoudnessMeter
         return gated.Count == 0 ? null : Lufs(gated.Average());
     }
 
-    private static double Lufs(double meanSquareSum) => -0.691 + 10.0 * Math.Log10(meanSquareSum + 1e-30);
+    /// <summary>LUFS of a K-weighted mean square, summed over the channels.</summary>
+    public static double Lufs(double meanSquareSum) => -0.691 + 10.0 * Math.Log10(meanSquareSum + 1e-30);
 
     /// <summary>Linear gain that brings a clip of the given loudness to <see cref="TargetLufs"/>.</summary>
     public static float NormalizationGain(double lufs) =>
@@ -114,33 +112,6 @@ public sealed class LoudnessMeter
 
     /// <summary>Integrated loudness of a file as it will be played; null when unreadable or silent.</summary>
     public static double? MeasureFile(string path) => AnalyzeFile(path)?.Lufs;
-
-    /// <summary>Direct-form I biquad in double precision (K-weighting coefficients are for 48 kHz).</summary>
-    private sealed class Biquad
-    {
-        private readonly double b0, b1, b2, a1, a2;
-        private double x1, x2, y1, y2;
-
-        private Biquad(double b0, double b1, double b2, double a1, double a2)
-        {
-            this.b0 = b0; this.b1 = b1; this.b2 = b2; this.a1 = a1; this.a2 = a2;
-        }
-
-        // ITU-R BS.1770-4, stage 1: head-related high-shelf pre-filter.
-        public static Biquad Shelf() => new(1.53512485958697, -2.69169618940638, 1.19839281085285,
-                                             -1.69065929318241, 0.73248077421585);
-
-        // Stage 2: RLB high-pass.
-        public static Biquad HighPass() => new(1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621);
-
-        public double Process(double x)
-        {
-            double y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-            x2 = x1; x1 = x;
-            y2 = y1; y1 = y;
-            return y;
-        }
-    }
 }
 
 /// <summary>A clip's loudness (null for silence) and the time its sound starts.</summary>

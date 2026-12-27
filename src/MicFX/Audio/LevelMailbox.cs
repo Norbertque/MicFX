@@ -1,7 +1,10 @@
 namespace MicFX.Audio;
 
-/// <summary>One meter update: levels in dB plus clip warnings.</summary>
-public readonly record struct LevelReport(float InputDb, float OutputDb, bool InputHot, bool OutputLimited);
+/// <summary>
+/// One meter update: levels in dB plus warnings. OutputLimited is the peak
+/// limiter at work, OutputTooLoud the loudness guard.
+/// </summary>
+public readonly record struct LevelReport(float InputDb, float OutputDb, bool InputHot, bool OutputLimited, bool OutputTooLoud);
 
 /// <summary>
 /// Hands level reports from the audio thread to the UI. Reports that arrive
@@ -12,8 +15,8 @@ public readonly record struct LevelReport(float InputDb, float OutputDb, bool In
 public sealed class LevelMailbox
 {
     // 0 is empty. Otherwise bit 63 is set, bits 32-47 and 0-15 hold the levels
-    // in steps of 0.01 dB above -300 dB, bits 48 and 49 the warnings.
-    private const ulong Full = 1UL << 63, Hot = 1UL << 48, Limited = 1UL << 49;
+    // in steps of 0.01 dB above -300 dB, bits 48 to 50 the warnings.
+    private const ulong Full = 1UL << 63, Hot = 1UL << 48, Limited = 1UL << 49, TooLoud = 1UL << 50;
     private const float FloorDb = -300f, StepsPerDb = 100f;
     private ulong packed;
 
@@ -34,14 +37,15 @@ public sealed class LevelMailbox
     {
         ulong value = Interlocked.Exchange(ref packed, 0);
         if (value == 0) return null;
-        return new LevelReport(ToDb(value >> 32), ToDb(value), (value & Hot) != 0, (value & Limited) != 0);
+        return new LevelReport(ToDb(value >> 32), ToDb(value), (value & Hot) != 0, (value & Limited) != 0, (value & TooLoud) != 0);
     }
 
     private static ulong Merge(ulong old, LevelReport report)
     {
         ulong input = Math.Max((old >> 32) & 0xFFFF, FromDb(report.InputDb));
         ulong output = Math.Max(old & 0xFFFF, FromDb(report.OutputDb));
-        ulong warnings = (old & (Hot | Limited)) | (report.InputHot ? Hot : 0) | (report.OutputLimited ? Limited : 0);
+        ulong warnings = (old & (Hot | Limited | TooLoud)) | (report.InputHot ? Hot : 0) |
+                         (report.OutputLimited ? Limited : 0) | (report.OutputTooLoud ? TooLoud : 0);
         return Full | warnings | (input << 32) | output;
     }
 

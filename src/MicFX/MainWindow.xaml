@@ -145,7 +145,7 @@
                       SelectionChanged="Profile_Changed"/>
             <Button Content="Save" Margin="8,0,0,0" VerticalAlignment="Center"
                     Style="{StaticResource SubtleButton}"
-                    Click="SaveProfile_Click" ToolTip="Save current settings into the selected profile"/>
+                    Click="SaveProfile_Click" ToolTip="Save the current settings into the selected profile"/>
             <Button Content="New" Margin="4,0,0,0" VerticalAlignment="Center"
                     Style="{StaticResource SubtleButton}"
                     Click="NewProfile_Click" ToolTip="Create a new profile from the current settings"/>
@@ -213,15 +213,25 @@
                 <GroupBox Grid.Row="0" Header="DEVICES">
                     <StackPanel>
                         <DockPanel>
-                            <Button Content="Refresh" DockPanel.Dock="Right" Padding="8,2"
+                            <Button Content="Refresh" DockPanel.Dock="Right" Padding="8,2" Margin="6,0,0,0"
                                     Style="{StaticResource SubtleButton}" Click="RefreshDevices_Click"/>
+                            <ComboBox x:Name="comboMicProfile" DockPanel.Dock="Right" Style="{StaticResource SmallComboBox}"
+                                      Width="110" SelectionChanged="MicProfile_Changed"
+                                      ToolTip="Profile for this mic. Each mic keeps its own volume, clean-up, EQ and AI voice."/>
+                            <Ellipse x:Name="micDot" Style="{StaticResource MicDot}"/>
                             <TextBlock Text="Microphone" FontSize="11" VerticalAlignment="Center"
                                        Foreground="{StaticResource SubtleTextBrush}"/>
                         </DockPanel>
                         <ComboBox x:Name="comboMic" Margin="0,2,0,8" SelectionChanged="Device_SelectionChanged"/>
-                        <TextBlock Text="Auto-switch to (when it has audio)" FontSize="11"
-                                   Foreground="{StaticResource SubtleTextBrush}"
-                                   ToolTip="This mic takes over whenever it is actually carrying audio — e.g. a VR headset mic once the headset connects. Virtual mics stay listed in Windows even when idle, so MicFX watches for real audio rather than mere presence. Everything downstream keeps reading the same virtual cable."/>
+                        <DockPanel>
+                            <ComboBox x:Name="comboMicPreferredProfile" DockPanel.Dock="Right" Style="{StaticResource SmallComboBox}"
+                                      Width="110" SelectionChanged="MicProfile_Changed"
+                                      ToolTip="Profile for this mic. Each mic keeps its own volume, clean-up, EQ and AI voice, and MicFX changes them when it switches."/>
+                            <Ellipse x:Name="micPreferredDot" Style="{StaticResource MicDot}"/>
+                            <TextBlock FontSize="11" VerticalAlignment="Center"
+                                       Foreground="{StaticResource SubtleTextBrush}"
+                                       ToolTip="This mic takes over whenever it is actually carrying audio — e.g. a VR headset mic once the headset connects. Virtual mics stay listed in Windows even when idle, so MicFX watches for real audio rather than mere presence. Everything downstream keeps reading the same virtual cable."><Run Text="Auto-switch to"/><Run x:Name="runAutoSwitchHint" Text=" (when it has audio)"/></TextBlock>
+                        </DockPanel>
                         <ComboBox x:Name="comboMicPreferred" Margin="0,2,0,8" SelectionChanged="Device_SelectionChanged"/>
                         <TextBlock Text="Output (your virtual cable, e.g. CABLE Input)" FontSize="11"
                                    Foreground="{StaticResource SubtleTextBrush}"/>
@@ -230,35 +240,30 @@
                 </GroupBox>
 
                 <GroupBox Grid.Row="1" Header="LEVELS">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="12"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0">
-                            <DockPanel>
-                                <TextBlock x:Name="lblMicGain" DockPanel.Dock="Right" Text="100%" FontSize="11"
-                                           Foreground="{StaticResource SubtleTextBrush}"/>
-                                <TextBlock Text="Mic gain" FontSize="11" Foreground="{StaticResource SubtleTextBrush}"/>
-                            </DockPanel>
-                            <Slider x:Name="sliderMicGain" Minimum="0" Maximum="2" Value="1"
-                                    ValueChanged="MicGain_Changed" Margin="0,2,0,6"/>
-                            <TextBlock Text="Input" FontSize="11" Foreground="{StaticResource SubtleTextBrush}"/>
-                            <ProgressBar x:Name="meterIn" Minimum="0" Maximum="100" Margin="0,2,0,0"/>
-                        </StackPanel>
-                        <StackPanel Grid.Column="2">
-                            <DockPanel>
-                                <TextBlock x:Name="lblMaster" DockPanel.Dock="Right" Text="100%" FontSize="11"
-                                           Foreground="{StaticResource SubtleTextBrush}"/>
-                                <TextBlock Text="Output volume" FontSize="11" Foreground="{StaticResource SubtleTextBrush}"/>
-                            </DockPanel>
-                            <Slider x:Name="sliderMaster" Minimum="0" Maximum="2" Value="1"
-                                    ValueChanged="Master_Changed" Margin="0,2,0,6"/>
-                            <TextBlock Text="Output" FontSize="11" Foreground="{StaticResource SubtleTextBrush}"/>
-                            <ProgressBar x:Name="meterOut" Minimum="0" Maximum="100" Margin="0,2,0,0"/>
-                        </StackPanel>
-                    </Grid>
+                    <StackPanel>
+                        <DockPanel ToolTip="How loud others hear you. If it gets too loud for them, MicFX turns it down by itself and the output meter goes red.">
+                            <TextBlock x:Name="lblMicGain" DockPanel.Dock="Right" Text="100%" FontSize="11"
+                                       Foreground="{StaticResource SubtleTextBrush}"/>
+                            <TextBlock Text="Mic volume" FontSize="11" Foreground="{StaticResource SubtleTextBrush}"/>
+                        </DockPanel>
+                        <Slider x:Name="sliderMicGain" Minimum="0" Maximum="2" Value="1"
+                                ValueChanged="MicGain_Changed" Margin="0,2,0,6"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="12"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Input" FontSize="11" Foreground="{StaticResource SubtleTextBrush}"/>
+                                <ProgressBar x:Name="meterIn" Minimum="0" Maximum="100" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Output" FontSize="11" Foreground="{StaticResource SubtleTextBrush}"/>
+                                <ProgressBar x:Name="meterOut" Minimum="0" Maximum="100" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
                 </GroupBox>
 
                 <GroupBox Grid.Row="2" Header="MONITOR (YOUR HEADPHONES)">

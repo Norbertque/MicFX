@@ -11,14 +11,18 @@ namespace MicFX;
 
 public partial class MainWindow
 {
+    private const string NoProfile = "No profile";
+
     private bool profilesUpdating;
+    private MicSettings? micSettings;
+
+    private MicSettings Mics => micSettings ??= new MicSettings(settings, CaptureProfile, ApplyProfile);
 
     // ---------- settings ----------
 
     private void ApplySettingsToUi()
     {
         sliderMicGain.Value = settings.MicGain;
-        sliderMaster.Value = settings.MasterVolume;
         sliderSoundVol.Value = settings.SoundboardVolume;
         chkGate.IsChecked = settings.GateEnabled;
         sliderGate.Value = settings.GateThresholdDb;
@@ -61,11 +65,11 @@ public partial class MainWindow
         }
         RefreshTileIndexes();
 
-        PopulateProfilesCombo(settings.ActiveProfile);
+        Mics.Start();
+        RefreshProfiles();
 
         // Push restored values into the engine so they apply on Start().
         engine.SetMicGain(settings.MicGain);
-        engine.SetMasterVolume(settings.MasterVolume);
         engine.SetSoundboardVolume(settings.SoundboardVolume);
         engine.SetGate(settings.GateEnabled, settings.GateThresholdDb);
         PushDenoiseToEngine();
@@ -150,7 +154,6 @@ public partial class MainWindow
         settings.MonitorVoiceVolume = (float)sliderMonitorVoice.Value;
         settings.MonitorSoundVolume = (float)sliderMonitorSound.Value;
         settings.MicGain = (float)sliderMicGain.Value;
-        settings.MasterVolume = (float)sliderMaster.Value;
         settings.SoundboardVolume = (float)sliderSoundVol.Value;
         settings.GateEnabled = chkGate.IsChecked == true;
         settings.GateThresholdDb = (float)sliderGate.Value;
@@ -165,7 +168,7 @@ public partial class MainWindow
         settings.LatencyMode = CurrentLatencyMode();
         settings.AiVoiceEnabled = chkAiVoice.IsChecked == true;
         settings.AiVoicePitch = (float)sliderAiVoicePitch.Value;
-        settings.ActiveProfile = comboProfile.SelectedItem as string;
+        Mics.Keep();
         settings.Sounds = sounds
             .Select(s => new SoundClipSetting
             {
@@ -186,22 +189,51 @@ public partial class MainWindow
 
     // ---------- profiles ----------
 
-    private void PopulateProfilesCombo(string? select)
+    /// <summary>
+    /// Shows which profile each mic has and which mic the controls belong to. The one in
+    /// the header is that mic's too.
+    /// </summary>
+    private void RefreshProfiles()
     {
         profilesUpdating = true;
-        comboProfile.Items.Clear();
-        foreach (var profile in settings.Profiles)
-            comboProfile.Items.Add(profile.Name);
-        if (select != null && comboProfile.Items.Contains(select))
-            comboProfile.SelectedItem = select;
+        Fill(comboProfile, Array.Empty<string>(), Mics.Live);
+        Fill(comboMicProfile, new[] { NoProfile }, MicChoice.Main);
+        Fill(comboMicPreferredProfile, new[] { NoProfile }, MicChoice.AutoSwitch);
         profilesUpdating = false;
+
+        // With a single mic the header says it all.
+        var shown = PreferredInputId() != null ? Visibility.Visible : Visibility.Collapsed;
+        comboMicProfile.Visibility = comboMicPreferredProfile.Visibility = shown;
+        micDot.Visibility = micPreferredDot.Visibility = shown;
+        runAutoSwitchHint.Text = shown == Visibility.Visible ? "" : " (when it has audio)";
+        Mark(micDot, MicChoice.Main);
+        Mark(micPreferredDot, MicChoice.AutoSwitch);
+
+        void Fill(ComboBox box, string[] first, MicChoice mic)
+        {
+            var names = first.Concat(settings.Profiles.Select(p => p.Name)).ToList();
+            if (!box.Items.Cast<string>().SequenceEqual(names))
+            {
+                box.Items.Clear();
+                foreach (string name in names) box.Items.Add(name);
+            }
+            int index = settings.Profiles.FindIndex(p => p.Name == Mics.ProfileOf(mic));
+            box.SelectedIndex = first.Length + index; // none: "No profile", or nothing in the header
+        }
+
+        void Mark(System.Windows.Shapes.Ellipse dot, MicChoice mic)
+        {
+            bool live = mic == Mics.Live;
+            dot.Fill = live ? (Brush)FindResource(engine.IsRunning ? "MeterBrush" : "IdleBrush") : Brushes.Transparent;
+            dot.ToolTip = !live ? "Its own settings come up when MicFX switches to this mic."
+                : engine.IsRunning ? "Running. The controls in this window show this mic's settings."
+                : "The controls in this window show this mic's settings.";
+        }
     }
 
-    private Profile CaptureProfile(string name) => new()
+    private Profile CaptureProfile() => new()
     {
-        Name = name,
         MicGain = (float)sliderMicGain.Value,
-        MasterVolume = (float)sliderMaster.Value,
         GateEnabled = chkGate.IsChecked == true,
         GateThresholdDb = (float)sliderGate.Value,
         DenoiseEnabled = chkDenoise.IsChecked == true,
@@ -219,10 +251,10 @@ public partial class MainWindow
         AiVoiceIndexRate = (float)sliderAiVoiceIndex.Value,
     };
 
-    private void ApplyProfile(Profile p)
+    /// <param name="asked">The user has just chosen it; otherwise the mic was switched.</param>
+    private void ApplyProfile(Profile p, bool asked)
     {
         sliderMicGain.Value = p.MicGain;
-        sliderMaster.Value = p.MasterVolume;
         chkGate.IsChecked = p.GateEnabled;
         sliderGate.Value = p.GateThresholdDb;
         settings.DenoiseEnabled = p.DenoiseEnabled;
@@ -234,59 +266,61 @@ public partial class MainWindow
         PushDenoiseToEngine();
         chkComp.IsChecked = p.CompressorEnabled;
         sliderComp.Value = p.CompressorAmount;
-        var profileGains = MapGainsToBands(p.EqGainsDb, eqFrequencies);
+        var profileGains = EqualizerSampleProvider.MapGains(p.EqGainsDb, eqFrequencies.Length);
         for (int i = 0; i < eqSliders.Count && i < profileGains.Length; i++)
             eqSliders[i].Value = profileGains[i];
-        txtStatus.Text = $"Profile \"{p.Name}\" applied.";
-        ApplyProfileAiVoice(p); // last: what it reports matters more than "applied"
+        if (asked) txtStatus.Text = $"Profile \"{p.Name}\" applied.";
+        ApplyProfileAiVoice(p, canAsk: asked && AiWindowSeen); // last: what it reports matters more than "applied"
     }
 
+    /// <summary>The box in the header: a profile for the mic the controls belong to. The tray menu sets it too.</summary>
     private void Profile_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (initializing || profilesUpdating) return;
         if (comboProfile.SelectedItem is not string name) return;
-        var profile = settings.Profiles.FirstOrDefault(p => p.Name == name);
-        if (profile != null) ApplyProfile(profile);
+        Mics.Choose(Mics.Live, name);
+        RefreshProfiles();
+    }
+
+    /// <summary>The boxes next to the two mics.</summary>
+    private void MicProfile_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (initializing || profilesUpdating || sender is not ComboBox { SelectedIndex: >= 0 } box) return;
+        var mic = box == comboMicProfile ? MicChoice.Main : MicChoice.AutoSwitch;
+        string name = box.SelectedIndex == 0 ? "" : settings.Profiles[box.SelectedIndex - 1].Name;
+        Mics.Choose(mic, name);
+        RefreshProfiles();
+        if (mic != Mics.Live && name.Length > 0)
+            txtStatus.Text = $"Profile \"{name}\" is applied when MicFX switches to this mic.";
     }
 
     private void SaveProfile_Click(object sender, RoutedEventArgs e)
     {
-        if (comboProfile.SelectedItem is not string name)
-        {
-            NewProfile_Click(sender, e);
-            return;
-        }
-        int index = settings.Profiles.FindIndex(p => p.Name == name);
-        if (index >= 0)
-        {
-            settings.Profiles[index] = CaptureProfile(name);
-            settings.Save();
-            txtStatus.Text = $"Profile \"{name}\" saved.";
-        }
+        if (comboProfile.SelectedItem is not string name) NewProfile_Click(sender, e);
+        else SaveProfile(name);
     }
 
     private void NewProfile_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new InputDialog(this, "New profile", "Profile name:",
             $"Profile {settings.Profiles.Count + 1}");
-        if (dialog.ShowDialog() != true) return;
+        if (dialog.ShowDialog() == true) SaveProfile(dialog.Value);
+    }
 
-        string name = dialog.Value;
-        int existing = settings.Profiles.FindIndex(p => p.Name == name);
-        var profile = CaptureProfile(name);
-        if (existing >= 0) settings.Profiles[existing] = profile;
-        else settings.Profiles.Add(profile);
+    private void SaveProfile(string name)
+    {
+        Mics.Save(name);
         settings.Save();
-        PopulateProfilesCombo(name);
+        RefreshProfiles();
         txtStatus.Text = $"Profile \"{name}\" saved.";
     }
 
     private void DeleteProfile_Click(object sender, RoutedEventArgs e)
     {
         if (comboProfile.SelectedItem is not string name) return;
-        settings.Profiles.RemoveAll(p => p.Name == name);
+        Mics.Delete(name);
         settings.Save();
-        PopulateProfilesCombo(null);
+        RefreshProfiles();
         txtStatus.Text = $"Profile \"{name}\" deleted.";
     }
 

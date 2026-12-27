@@ -82,11 +82,11 @@ public partial class MainWindow : IAiVoiceWindow
         _ => "0 st",
     };
 
-    private void ApplyProfileAiVoice(Profile p)
+    private void ApplyProfileAiVoice(Profile p, bool canAsk)
     {
         if (p.AiVoicePitch is float pitch) sliderAiVoicePitch.Value = pitch;
         if (p.AiVoiceIndexRate is float rate) sliderAiVoiceIndex.Value = rate;
-        _ = AiController.ApplyProfileAsync(p, canAsk: AiWindowSeen);
+        _ = AiController.ApplyProfileAsync(p, canAsk);
     }
 
     /// <summary>

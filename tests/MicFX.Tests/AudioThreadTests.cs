@@ -1,5 +1,6 @@
 using MicFX.Audio;
 using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
 using Xunit;
 
 namespace MicFX.Tests;
@@ -35,7 +36,7 @@ public class AudioThreadTests
 
     public static TheoryData<string> Stages => new()
     {
-        "leveler", "gate", "equalizer", "suppressor", "input, mono", "input, stereo", "resampler", "buffer"
+        "leveler", "gate", "equalizer", "suppressor", "input, mono", "input, stereo", "resampler", "buffer", "loudness guard"
     };
 
     private static (ISampleProvider Stage, Action<int> Poke) Create(string stage)
@@ -57,6 +58,9 @@ public class AudioThreadTests
             case "input, mono": return (new VoiceInputSampleProvider(At(48000, 1)), _ => { });
             case "input, stereo": return (new VoiceInputSampleProvider(At(48000, 2)), _ => { });
             case "resampler": return (new SincResamplingSampleProvider(At(44100, 2), 48000), _ => { });
+            case "loudness guard":
+                var level = new VolumeSampleProvider(At(48000, 2));
+                return (new LoudnessGuardSampleProvider(level), i => level.Volume = i % 200 < 100 ? 4f : 0.5f);
             default:
                 var buffer = new BufferedWaveProvider(new WaveFormat(44100, 16, 2)) { DiscardOnBufferOverflow = true };
                 var chunk = new byte[441 * 4];

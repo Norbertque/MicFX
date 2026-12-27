@@ -151,8 +151,7 @@ public partial class MainWindow
     private DateTime inputHotUntil;
     private DateTime outputLimitedUntil;
     private readonly LevelMailbox levels = new(); // filled by the audio thread
-    private bool inputWarningShown;
-    private bool outputWarningShown;
+    private DateTime outputTooLoudUntil;
 
     private void UpdateMeters()
     {
@@ -161,21 +160,23 @@ public partial class MainWindow
         {
             if (r.InputHot) inputHotUntil = now + ClipHold;
             if (r.OutputLimited) outputLimitedUntil = now + ClipHold;
+            if (r.OutputTooLoud) outputTooLoudUntil = now + ClipHold;
             meterIn.Value = DbToPercent(r.InputDb);
             meterOut.Value = DbToPercent(r.OutputDb);
         }
-        SetMeterWarning(meterIn, ref inputWarningShown, now < inputHotUntil,
-            "Input is clipping — lower Mic gain (or the mic's own gain in Windows).");
-        SetMeterWarning(meterOut, ref outputWarningShown, now < outputLimitedUntil,
-            "Output hit the limiter — it's being held under -1 dBFS so it won't distort, but you're louder than needed.");
+        SetMeterWarning(meterIn, now < inputHotUntil ? InputHotWarning : null);
+        SetMeterWarning(meterOut, now < outputTooLoudUntil ? TooLoudWarning : now < outputLimitedUntil ? LimitedWarning : null);
     }
 
-    private void SetMeterWarning(ProgressBar meter, ref bool shown, bool warn, string why)
+    private const string InputHotWarning = "Input is clipping — lower Mic volume (or the mic's own level in Windows).";
+    private const string TooLoudWarning = "Too loud for the people listening — MicFX is turning it down. Lower Mic volume, or the soundboard if a clip is playing.";
+    private const string LimitedWarning = "Output hit the limiter — it's being held under -1 dBFS so it won't distort, but you're louder than needed.";
+
+    private void SetMeterWarning(ProgressBar meter, string? why)
     {
-        if (warn == shown) return;
-        shown = warn;
-        meter.Foreground = (Brush)FindResource(warn ? "ErrorBrush" : "MeterBrush");
-        meter.ToolTip = warn ? why : null;
+        if ((string?)meter.ToolTip == why) return;
+        meter.Foreground = (Brush)FindResource(why != null ? "ErrorBrush" : "MeterBrush");
+        meter.ToolTip = why;
     }
 
     private static double DbToPercent(float db) => Math.Clamp((db + 60) / 60 * 100, 0, 100);
@@ -226,13 +227,6 @@ public partial class MainWindow
         if (lblMicGain != null) lblMicGain.Text = $"{e.NewValue * 100:0}%";
         if (initializing) return;
         engine.SetMicGain((float)e.NewValue);
-    }
-
-    private void Master_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (lblMaster != null) lblMaster.Text = $"{e.NewValue * 100:0}%";
-        if (initializing) return;
-        engine.SetMasterVolume((float)e.NewValue);
     }
 
     private void Gate_Changed(object sender, RoutedEventArgs e)
@@ -332,17 +326,9 @@ public partial class MainWindow
         if (initializing) return;
         if (comboEqPreset.SelectedItem is not string name || !EqPresets.TryGetValue(name, out var gains))
             return;
-        var mapped = MapGainsToBands(gains, eqFrequencies);
+        var mapped = EqualizerSampleProvider.MapGains(gains, eqFrequencies.Length);
         for (int i = 0; i < eqSliders.Count && i < mapped.Length; i++)
             eqSliders[i].Value = mapped[i];
-    }
-
-    /// <summary>Re-maps a gain curve onto a different set of band centres (linear in log-frequency).</summary>
-    private static float[] MapGainsToBands(float[] srcGains, float[] dstFreqs)
-    {
-        var srcFreqs = EqualizerSampleProvider.BuildFrequencies(srcGains.Length);
-        if (srcFreqs.Length == dstFreqs.Length) return srcGains;
-        return MapGainsToBandsFrom(srcFreqs, srcGains, dstFreqs);
     }
 
     private void EqBands_Changed(object sender, RoutedEventArgs e)
@@ -353,7 +339,7 @@ public partial class MainWindow
         if (count == eqFrequencies.Length) return;
 
         var newFreqs = EqualizerSampleProvider.BuildFrequencies(count);
-        var newGains = MapGainsToBandsFrom(eqFrequencies, settings.EqGainsDb, newFreqs);
+        var newGains = EqualizerSampleProvider.MapGains(settings.EqGainsDb, count);
         eqFrequencies = newFreqs;
         settings.EqBandCount = count;
         settings.EqGainsDb = newGains;
@@ -365,31 +351,6 @@ public partial class MainWindow
         spectrumBars.Clear();
         BuildEqSliders(newGains);
         BuildSpectrumBars();
-    }
-
-    private static float[] MapGainsToBandsFrom(float[] srcFreqs, float[] srcGains, float[] dstFreqs)
-    {
-        var result = new float[dstFreqs.Length];
-        for (int i = 0; i < dstFreqs.Length; i++)
-        {
-            double f = Math.Log(dstFreqs[i]);
-            if (srcGains.Length == 0) break;
-            if (f <= Math.Log(srcFreqs[0])) { result[i] = srcGains[0]; continue; }
-            if (f >= Math.Log(srcFreqs[Math.Min(srcGains.Length, srcFreqs.Length) - 1]))
-            {
-                result[i] = srcGains[Math.Min(srcGains.Length, srcFreqs.Length) - 1];
-                continue;
-            }
-            int j = 1;
-            while (j < srcFreqs.Length && Math.Log(srcFreqs[j]) < f) j++;
-            double f0 = Math.Log(srcFreqs[j - 1]);
-            double f1 = Math.Log(srcFreqs[j]);
-            double t = (f - f0) / (f1 - f0);
-            float g0 = srcGains[Math.Min(j - 1, srcGains.Length - 1)];
-            float g1 = srcGains[Math.Min(j, srcGains.Length - 1)];
-            result[i] = (float)(g0 * (1 - t) + g1 * t);
-        }
-        return result;
     }
 
     private void EqReset_Click(object sender, RoutedEventArgs e)

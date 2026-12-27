@@ -9,7 +9,7 @@ namespace MicFX.Audio;
 ///
 ///   mic capture → resample to the output's clock → mono, low cut → noise suppression
 ///     → gain → meter → gate → AI voice → EQ → spectrum tap → leveler → stereo → tee ─┐
-///                                                                                    ├→ master → limiter → meter → output
+///                                                                                    ├→ loudness guard → limiter → meter → output
 ///   soundboard clips (ClipPlayer) → soundboard volume → tee ─────────────────────────┘
 ///
 /// The two tees feed the monitor output through independent volume controls,
@@ -45,7 +45,6 @@ public class AudioEngine : IDisposable
 
     private VolumeSampleProvider? micVolume;
     private VolumeSampleProvider? soundboardVolume;
-    private VolumeSampleProvider? masterVolume;
     private VolumeSampleProvider? monitorVoiceVolume;
     private VolumeSampleProvider? monitorSoundVolume;
     private AiDenoiseSampleProvider? aiDenoise;
@@ -63,7 +62,6 @@ public class AudioEngine : IDisposable
 
     // Last known parameters, applied on the next Start() when the graph is down.
     private float micGain = 1f;
-    private float master = 1f;
     private float soundVol = 0.8f;
     private float[] eqGains = new float[10];
     private int eqBandCount = 10;
@@ -144,8 +142,9 @@ public class AudioEngine : IDisposable
 
     /// <summary>
     /// Raised from the audio thread roughly 20×/second with input and output
-    /// peak levels in dB, whether the input came close to clipping (mic gain
-    /// too hot) and whether the output limiter had to act (too loud overall).
+    /// peak levels in dB, whether the input came close to clipping (mic volume
+    /// too high), whether the limiter had to act and whether the loudness guard
+    /// had to (too loud overall).
     /// </summary>
     public event Action<LevelReport>? LevelsAvailable;
 
@@ -271,16 +270,19 @@ public class AudioEngine : IDisposable
         mainMixer.AddMixerInput((ISampleProvider)voiceTee);
         mainMixer.AddMixerInput((ISampleProvider)soundTee);
 
-        masterVolume = new VolumeSampleProvider(mainMixer) { Volume = master };
-        // Last stage before the device: nothing leaves MicFX above -1 dBFS.
-        outputLimiter = new PeakLimiterSampleProvider(masterVolume);
+        // The guard keeps voice and clips together from being too loud for the
+        // people listening. The limiter is the last stage before the device:
+        // nothing leaves MicFX above -1 dBFS.
+        var guard = new LoudnessGuardSampleProvider(mainMixer);
+        outputLimiter = new PeakLimiterSampleProvider(guard);
         var outputMeter = new MeteringSampleProvider(outputLimiter, SampleRate / 20);
         outputMeter.StreamVolume += (_, e) =>
         {
             // Both run on the audio thread: this callback fires inside the
             // same Read that drives the limiter.
             bool limited = outputLimiter?.ConsumeMaxGainReductionDb() > 0.5f;
-            var report = new LevelReport(lastInputDb, ToDb(MaxOf(e.MaxSampleValues)), inputHot, limited);
+            bool tooLoud = guard.ConsumeMaxExcessDb() > 0.5f;
+            var report = new LevelReport(lastInputDb, ToDb(MaxOf(e.MaxSampleValues)), inputHot, limited, tooLoud);
             inputHot = false;
             LevelsAvailable?.Invoke(report);
         };
@@ -492,7 +494,6 @@ public class AudioEngine : IDisposable
         monitorSoundBuffer = null;
         micVolume = null;
         soundboardVolume = null;
-        masterVolume = null;
         outputLimiter = null;
         aiDenoise?.Dispose();
         aiDenoise = null;
@@ -512,12 +513,6 @@ public class AudioEngine : IDisposable
     {
         micGain = value;
         if (micVolume != null) micVolume.Volume = value;
-    }
-
-    public void SetMasterVolume(float value)
-    {
-        master = value;
-        if (masterVolume != null) masterVolume.Volume = value;
     }
 
     public void SetSoundboardVolume(float value)

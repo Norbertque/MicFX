@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using MicFX.Audio;
+using MicFX.Models;
 
 namespace MicFX;
 
@@ -298,6 +299,7 @@ public partial class MainWindow
 
         try
         {
+            ShowSettingsOf(mic);
             engine.Start(AudioDevices.GetDevice(mic.Id), AudioDevices.GetDevice(render.Id));
             waitingForMic = false;
             activeInputId = mic.Id;
@@ -319,6 +321,21 @@ public partial class MainWindow
             SetStatusDot("error");
             txtStatus.Text = "Error: " + AudioDevices.Describe(ex);
         }
+    }
+
+    /// <summary>
+    /// Each mic has its own settings. When the other one is about to run, the one running now
+    /// stops first, so that it is never heard with settings that are not its own.
+    /// </summary>
+    private void ShowSettingsOf(AudioDeviceInfo mic)
+    {
+        var choice = mic.Id == PreferredInputId() && mic.Id != (comboMic.SelectedItem as AudioDeviceInfo)?.Id
+            ? MicChoice.AutoSwitch
+            : MicChoice.Main;
+        if (choice == Mics.Live) return;
+        engine.Stop();
+        Mics.SwitchTo(choice);
+        RefreshProfiles();
     }
 
     private string BuildRunningStatus()
@@ -359,14 +376,17 @@ public partial class MainWindow
         meterOut.Value = 0;
     }
 
-    /// <summary>Colours the header dot: running, stopped or failed.</summary>
-    private void SetStatusDot(string state) =>
+    /// <summary>Colours the header dot: running, stopped or failed. The dot at the mic follows.</summary>
+    private void SetStatusDot(string state)
+    {
         statusDot.Fill = (Brush)FindResource(state switch
         {
             "running" => "MeterBrush",
             "error" => "ErrorBrush",
             _ => "IdleBrush"
         });
+        RefreshProfiles();
+    }
 
     /// <summary>
     /// Watches for devices appearing and disappearing so the preferred mic can
@@ -656,7 +676,11 @@ public partial class MainWindow
     private void Device_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (initializing) return;
+        if (PreferredInputId() != null) Mics.AddAutoSwitchMic();
         RestartIfRunning();
+        // Not running, and there is no second mic any more to show the settings of.
+        if (PreferredInputId() == null) Mics.SwitchTo(MicChoice.Main);
+        RefreshProfiles();
     }
 
     private void Monitor_Changed(object sender, RoutedEventArgs e)

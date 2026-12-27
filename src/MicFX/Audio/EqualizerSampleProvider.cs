@@ -61,6 +61,30 @@ public class EqualizerSampleProvider : ISampleProvider
         return freqs;
     }
 
+    /// <summary>Re-maps a gain curve onto another number of bands (linear in log-frequency).</summary>
+    public static float[] MapGains(float[] gains, int count)
+    {
+        var from = BuildFrequencies(gains.Length);
+        var to = BuildFrequencies(count);
+        if (from.Length == to.Length) return gains;
+
+        var result = new float[to.Length];
+        int last = Math.Min(gains.Length, from.Length) - 1;
+        if (last < 0) return result;
+        for (int i = 0; i < to.Length; i++)
+        {
+            double f = Math.Log(to[i]);
+            if (f <= Math.Log(from[0])) { result[i] = gains[0]; continue; }
+            if (f >= Math.Log(from[last])) { result[i] = gains[last]; continue; }
+            int j = 1;
+            while (j < last && Math.Log(from[j]) < f) j++;
+            double f0 = Math.Log(from[j - 1]), f1 = Math.Log(from[j]);
+            double t = (f - f0) / (f1 - f0);
+            result[i] = (float)(gains[j - 1] * (1 - t) + gains[j] * t);
+        }
+        return result;
+    }
+
     private Band[] Build(int count, float[]? gains)
     {
         var freqs = BuildFrequencies(count);
