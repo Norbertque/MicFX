@@ -28,6 +28,7 @@ switch (args[0])
     case "notify": Notify(); break;
     case "crash": Crash(Machine.StopFails); foreach (var cause in Machine.Causes) Crash(cause); break;
     case "victim": Victim(args[1], stopFails: args[2] == Machine.StopFails); break;
+    case "mics": failures += MicsRun.Run(args[1], args[2]); break;
     case "app": failures += AppRun.Run(args[1]); break;
     default: throw new ArgumentException(args[0]);
 }
@@ -144,7 +145,7 @@ void Engine(string latency)
 {
     var engine = new AudioEngine();
     engine.SetLatencyMode(latency);
-    engine.SetMasterVolume(0.1f); // the output comes back in through the cable: keep that from building up
+    engine.SetMicGain(0.1f); // the output comes back in through the cable: keep that from building up
     float input = -100, output = -100;
     engine.LevelsAvailable += r => { input = r.InputDb; output = r.OutputDb; };
     Exception? captureError = null, outputError = null;
@@ -157,7 +158,7 @@ void Engine(string latency)
         {
             Thread.Sleep(3000);
             var flow = engine.CaptureFlow;
-            Check(input is > -16 and < -8, $"{when}: input {input:0.0} dB, output {output:0.0} dB (a tone of -12 dB is playing)");
+            Check(input is > -36 and < -28, $"{when}: input {input:0.0} dB, output {output:0.0} dB (a tone of -12 dB is playing, mic volume 10%)");
             Check(flow is { Rate: > 0.95 and < 1.05 }, $"{when}: the mic delivers {flow?.Rate:0.000} of its rate, exclusive: {flow?.Exclusive}");
         }
     }
@@ -195,7 +196,6 @@ void Engine(string latency)
 
     // The other way round: something MicFX plays has to come out at the far end.
     engine.SetMicGain(0);
-    engine.SetMasterVolume(0.5f);
     string clip = Path.Combine(Path.GetTempPath(), "micfx-probe.wav");
     WaveFileWriter.CreateWaveFile16(clip, new SignalGenerator(48000, 2) { Type = SignalGeneratorType.Sin, Frequency = 880, Gain = 0.5 }.Take(TimeSpan.FromSeconds(4)));
     using (var far = new SharedCapture(Mic(), 20))

@@ -77,18 +77,22 @@ internal static class AppRun
         return failures;
     }
 
-    private static string? Status(int processId)
+    private static string? Status(int processId) => Read(processId, "txtStatus", e => e.Current.Name);
+
+    /// <summary>Something about a control in the window, or null while there is no window or no such control.</summary>
+    internal static T? Read<T>(int processId, string control, Func<AutomationElement, T> what)
     {
         try
         {
             var window = AutomationElement.RootElement.FindFirst(TreeScope.Children,
                 new PropertyCondition(AutomationElement.ProcessIdProperty, processId));
-            return window?.FindFirst(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.AutomationIdProperty, "txtStatus"))?.Current.Name;
+            var element = window?.FindFirst(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.AutomationIdProperty, control));
+            return element == null ? default : what(element);
         }
         catch (Exception ex) when (ex is ElementNotAvailableException or System.Runtime.InteropServices.COMException)
         {
-            return null; // the window is just closing
+            return default; // the window is just closing
         }
     }
 }

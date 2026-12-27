@@ -11,12 +11,14 @@
     <TargetFramework>net8.0-windows</TargetFramework>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <UseWPF>true</UseWPF> <!-- for UI Automation, which reads the app's window -->
+    <UseWindowsForms>true</UseWindowsForms> <!-- for pictures of it -->
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
 
   <ItemGroup>
     <Using Include="System.IO" /> <!-- UseWPF takes it away -->
+    <Using Remove="System.Windows.Forms;System.Drawing" />
     <PackageReference Include="NAudio" Version="2.2.1" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.32.0" />
   </ItemGroup>

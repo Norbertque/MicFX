@@ -11,7 +11,7 @@ on:
       compare_with:
         description: 'Release to run next to the new build'
         required: true
-        default: 'v1.14.1'
+        default: 'v1.14.2'
 
 permissions:
   contents: read
@@ -143,6 +143,17 @@ jobs:
       - name: MicFX.exe
         if: matrix.test == 'new-app'
         run: '& $env:PROBE app app\MicFX.exe; exit $LASTEXITCODE'
+
+      - name: Each mic's own settings
+        if: ${{ !cancelled() && matrix.test == 'new-app' }}
+        run: '& $env:PROBE mics app\MicFX.exe pictures; exit $LASTEXITCODE'
+
+      - name: Pictures of the window
+        if: ${{ !cancelled() && matrix.test == 'new-app' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: pictures
+          path: pictures
 
       - name: The previous MicFX.exe, for comparison
         if: matrix.test == 'previous-app'
