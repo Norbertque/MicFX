@@ -97,6 +97,18 @@ public class LoudnessGuardTests
             Assert.Equal(y[i] / 8, y[i + 1], 1e-6f);
     }
 
+    [Theory]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    [InlineData(1e30f)]
+    public void OneBrokenSample_DoesNotMuteTheRestForLong(float broken)
+    {
+        float a = Amplitude(-20);
+        var y = Play(n => n == 1000 ? broken : a * Sine(n), 10, out _);
+        for (int i = y.Length - 2 * Rate; i < y.Length; i++)
+            if (y[i] != a * Sine(i / 2)) Assert.Fail($"sample {i}: {y[i]}");
+    }
+
     [Fact]
     public void BlockSizeDoesNotMatter()
     {

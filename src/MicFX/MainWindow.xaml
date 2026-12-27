@@ -216,7 +216,7 @@
                             <Button Content="Refresh" DockPanel.Dock="Right" Padding="8,2" Margin="6,0,0,0"
                                     Style="{StaticResource SubtleButton}" Click="RefreshDevices_Click"/>
                             <ComboBox x:Name="comboMicProfile" DockPanel.Dock="Right" Style="{StaticResource SmallComboBox}"
-                                      Width="110" SelectionChanged="MicProfile_Changed"
+                                      Width="100" Margin="6,0,0,0" SelectionChanged="MicProfile_Changed"
                                       ToolTip="Profile for this mic. Each mic keeps its own volume, clean-up, EQ and AI voice."/>
                             <Ellipse x:Name="micDot" Style="{StaticResource MicDot}"/>
                             <TextBlock Text="Microphone" FontSize="11" VerticalAlignment="Center"
@@ -225,7 +225,7 @@
                         <ComboBox x:Name="comboMic" Margin="0,2,0,8" SelectionChanged="Device_SelectionChanged"/>
                         <DockPanel>
                             <ComboBox x:Name="comboMicPreferredProfile" DockPanel.Dock="Right" Style="{StaticResource SmallComboBox}"
-                                      Width="110" SelectionChanged="MicProfile_Changed"
+                                      Width="100" Margin="6,0,0,0" SelectionChanged="MicProfile_Changed"
                                       ToolTip="Profile for this mic. Each mic keeps its own volume, clean-up, EQ and AI voice, and MicFX changes them when it switches."/>
                             <Ellipse x:Name="micPreferredDot" Style="{StaticResource MicDot}"/>
                             <TextBlock FontSize="11" VerticalAlignment="Center"

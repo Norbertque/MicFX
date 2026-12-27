@@ -29,6 +29,7 @@ public class LoudnessGuardSampleProvider : ISampleProvider
 
     private const double ShortLimitLufs = LimitLufs + 3.0;
     private const double RecoveryDbPerSecond = 4.0;
+    private const double MaxReductionDb = 30.0; // sound that is louder still is broken, and must not mute what follows for long
 
     private const int BlockFrames = LoudnessMeter.SampleRate / 100; // 10 ms: one gain step
     private const int Blocks = 40;                                  // 400 ms
@@ -88,7 +89,9 @@ public class LoudnessGuardSampleProvider : ISampleProvider
     /// <summary>Measures the last windows and sets where the gain goes during the next block.</summary>
     private void EndBlock()
     {
-        // Silence would leave numbers in the filters that are too small to calculate with quickly.
+        // One broken sample from a stage before would stay in the filters and mute the output for good.
+        if (!double.IsFinite(blockPower)) blockPower = 0;
+        // Silence would leave numbers in there that are too small to calculate with quickly.
         if (blockPower < SilentPower) weighting.Reset();
         powers[blockPos] = blockPower;
         blockPos = (blockPos + 1) % Blocks;
@@ -107,7 +110,7 @@ public class LoudnessGuardSampleProvider : ISampleProvider
         maxExcessDb = Math.Max(maxExcessDb, excess);
 
         const double recovery = RecoveryDbPerSecond * BlockFrames / LoudnessMeter.SampleRate;
-        reductionDb = Math.Max(Math.Max(excess, 0), reductionDb - recovery);
+        reductionDb = Math.Max(Math.Clamp(excess, 0, MaxReductionDb), reductionDb - recovery);
 
         gain = targetGain; // the steps may have missed it by a rounding error
         targetGain = reductionDb == 0 ? 1f : (float)Math.Pow(10, -reductionDb / 20);
